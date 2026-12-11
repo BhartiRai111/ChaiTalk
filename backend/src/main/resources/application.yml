@@ -1,0 +1,27 @@
+server:
+  port: 8080
+spring:
+  application:
+    name: chaitalk
+  data:
+    mongodb:
+      uri: ${MONGO_URI:mongodb://localhost:27017/chaitalk}
+    redis:
+      host: ${REDIS_HOST:localhost}
+      port: ${REDIS_PORT:6379}
+  mail:
+    host: ${MAIL_HOST:localhost}
+    port: ${MAIL_PORT:1025}
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info
+  endpoint:
+    health:
+      show-details: always
+logging:
+  pattern:
+    console: "%d{HH:mm:ss.SSS} %-5level [%X{requestId:-}] %logger{36} - %msg%n"
+  level:
+    com.chaitalk: INFO

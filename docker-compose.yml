@@ -1,0 +1,14 @@
+# ChaiTalk local infra. Run: docker compose up -d
+services:
+  mongo:
+    image: mongo:7
+    ports: ["27017:27017"]
+    volumes: [mongo-data:/data/db]
+  redis:
+    image: redis:7-alpine
+    ports: ["6379:6379"]
+  mailpit:   # fake SMTP for OTP emails; inbox UI at http://localhost:8025
+    image: axllent/mailpit
+    ports: ["1025:1025", "8025:8025"]
+volumes:
+  mongo-data:
