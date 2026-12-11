@@ -15,8 +15,16 @@ import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RestController;
 
 @WebMvcTest({PingController.class, ErrorHandlingTest.Boom.class})
-@Import({GlobalExceptionHandler.class, RequestIdFilter.class, ErrorHandlingTest.Boom.class})
+@Import({GlobalExceptionHandler.class, RequestIdFilter.class, ErrorHandlingTest.Boom.class, ErrorHandlingTest.OpenSecurity.class})
 class ErrorHandlingTest {
+
+    @org.springframework.boot.test.context.TestConfiguration
+    static class OpenSecurity {
+        @org.springframework.context.annotation.Bean
+        org.springframework.security.web.SecurityFilterChain open(org.springframework.security.config.annotation.web.builders.HttpSecurity http) throws Exception {
+            return http.csrf(c -> c.disable()).authorizeHttpRequests(a -> a.anyRequest().permitAll()).build();
+        }
+    }
 
     @RestController
     static class Boom {
@@ -30,6 +38,9 @@ class ErrorHandlingTest {
             throw new IllegalStateException("secret internals");
         }
     }
+
+    // WebMvcTest also scans servlet Filter beans; JwtAuthFilter needs this.
+    @org.springframework.test.context.bean.override.mockito.MockitoBean com.chaitalk.auth.JwtService jwtService;
 
     @Autowired MockMvc mvc;
 

@@ -1,0 +1,106 @@
+package com.chaitalk.chat;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.*;
+
+import com.chaitalk.chat.ChatDtos.MessageDto;
+import com.chaitalk.chat.ChatRepos.*;
+import com.chaitalk.common.AppException;
+import com.chaitalk.common.ErrorCode;
+import com.chaitalk.realtime.RealtimeNotifier;
+import com.chaitalk.user.UserRepository;
+import com.chaitalk.workspace.Repos.WorkspaceMemberRepository;
+import java.util.List;
+import java.util.Optional;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.dao.DuplicateKeyException;
+import org.springframework.data.mongodb.core.MongoTemplate;
+
+class ChatServiceTest {
+    ConversationRepository conversations = mock(ConversationRepository.class);
+    MemberRepository members = mock(MemberRepository.class);
+    MessageRepository messages = mock(MessageRepository.class);
+    MongoTemplate mongo = mock(MongoTemplate.class);
+    RealtimeNotifier notifier = mock(RealtimeNotifier.class);
+    ChatService chat;
+
+    @BeforeEach
+    void setUp() {
+        chat = new ChatService(conversations, members, messages, mock(UserRepository.class),
+                mock(WorkspaceMemberRepository.class), mongo, notifier);
+        Conversation c = new Conversation();
+        c.id = "c1";
+        c.type = ConversationType.GROUP;
+        when(conversations.findById("c1")).thenReturn(Optional.of(c));
+        when(members.existsByConversationIdAndUserId("c1", "alice")).thenReturn(true);
+        when(members.findByConversationId("c1")).thenReturn(List.of(member("alice"), member("bob")));
+        when(messages.save(any(Message.class))).thenAnswer(i -> {
+            Message m = i.getArgument(0);
+            m.id = "507f1f77bcf86cd799439011";
+            return m;
+        });
+    }
+
+    @Test
+    void nonMemberGetsNotFoundNotForbidden() {
+        assertThatThrownBy(() -> chat.send("mallory", "c1", "hi", "k1"))
+                .isInstanceOfSatisfying(AppException.class, e -> assertThat(e.code()).isEqualTo(ErrorCode.NOT_FOUND));
+        verify(messages, never()).save(any());
+    }
+
+    @Test
+    void sendSavesBroadcastsToEveryMemberAndBumpsUnreadCounters() {
+        MessageDto dto = chat.send("alice", "c1", "  hello  ", "k1");
+        assertThat(dto.content()).isEqualTo("hello");
+        verify(notifier).toUsers(List.of("alice", "bob"), "MESSAGE_NEW", dto);
+        // conversation preview, others' unread $inc, sender's read pointer
+        verify(mongo, times(2)).updateFirst(any(), any(), any(Class.class));
+        verify(mongo).updateMulti(any(), any(), any(Class.class));
+    }
+
+    @Test
+    void retryWithSameClientMessageIdDoesNotDuplicateOrRebroadcast() {
+        Message stored = new Message();
+        stored.id = "507f1f77bcf86cd799439011";
+        stored.conversationId = "c1";
+        stored.content = "hello";
+        when(messages.findByConversationIdAndSenderIdAndClientMessageId("c1", "alice", "k1")).thenReturn(Optional.of(stored));
+        MessageDto dto = chat.send("alice", "c1", "hello", "k1");
+        assertThat(dto.id()).isEqualTo(stored.id);
+        verify(messages, never()).save(any());
+        verifyNoInteractions(notifier);
+    }
+
+    @Test
+    void concurrentDuplicateInsertFallsBackToStoredMessage() {
+        Message stored = new Message();
+        stored.id = "507f1f77bcf86cd799439012";
+        when(messages.save(any(Message.class))).thenThrow(new DuplicateKeyException("dup"));
+        when(messages.findByConversationIdAndSenderIdAndClientMessageId("c1", "alice", "k2"))
+                .thenReturn(Optional.empty(), Optional.of(stored));
+        assertThat(chat.send("alice", "c1", "x", "k2").id()).isEqualTo(stored.id);
+        verifyNoInteractions(notifier);
+    }
+
+    @Test
+    void emptyMessageRejected() {
+        assertThatThrownBy(() -> chat.send("alice", "c1", "   ", "k3")).isInstanceOf(AppException.class);
+    }
+
+    @Test
+    void historyRejectsGarbageCursor() {
+        assertThatThrownBy(() -> chat.history("alice", "c1", "not-an-id", null, 30))
+                .isInstanceOfSatisfying(AppException.class, e -> assertThat(e.code()).isEqualTo(ErrorCode.BAD_REQUEST));
+    }
+
+    private static ConversationMember member(String userId) {
+        ConversationMember m = new ConversationMember();
+        m.userId = userId;
+        m.conversationId = "c1";
+        return m;
+    }
+}
