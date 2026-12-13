@@ -10,5 +10,14 @@ services:
   mailpit:   # fake SMTP for OTP emails; inbox UI at http://localhost:8025
     image: axllent/mailpit
     ports: ["1025:1025", "8025:8025"]
+  minio:   # S3-compatible file storage. Enable in the backend with STORAGE_TYPE=minio. Console: http://localhost:9001
+    image: minio/minio
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: chaitalk
+      MINIO_ROOT_PASSWORD: chaitalk-secret
+    ports: ["9000:9000", "9001:9001"]
+    volumes: [minio-data:/data]
 volumes:
   mongo-data:
+  minio-data:

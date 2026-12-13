@@ -31,7 +31,7 @@ class ChatServiceTest {
     @BeforeEach
     void setUp() {
         chat = new ChatService(conversations, members, messages, mock(UserRepository.class),
-                mock(WorkspaceMemberRepository.class), mongo, notifier);
+                mock(WorkspaceMemberRepository.class), mongo, notifier, new MessageMapper(messages), mock(com.chaitalk.files.FileService.class));
         Conversation c = new Conversation();
         c.id = "c1";
         c.type = ConversationType.GROUP;
@@ -47,14 +47,14 @@ class ChatServiceTest {
 
     @Test
     void nonMemberGetsNotFoundNotForbidden() {
-        assertThatThrownBy(() -> chat.send("mallory", "c1", "hi", "k1"))
+        assertThatThrownBy(() -> chat.send("mallory", "c1", "hi", "k1", null, null))
                 .isInstanceOfSatisfying(AppException.class, e -> assertThat(e.code()).isEqualTo(ErrorCode.NOT_FOUND));
         verify(messages, never()).save(any());
     }
 
     @Test
     void sendSavesBroadcastsToEveryMemberAndBumpsUnreadCounters() {
-        MessageDto dto = chat.send("alice", "c1", "  hello  ", "k1");
+        MessageDto dto = chat.send("alice", "c1", "  hello  ", "k1", null, null);
         assertThat(dto.content()).isEqualTo("hello");
         verify(notifier).toUsers(List.of("alice", "bob"), "MESSAGE_NEW", dto);
         // conversation preview, others' unread $inc, sender's read pointer
@@ -69,7 +69,7 @@ class ChatServiceTest {
         stored.conversationId = "c1";
         stored.content = "hello";
         when(messages.findByConversationIdAndSenderIdAndClientMessageId("c1", "alice", "k1")).thenReturn(Optional.of(stored));
-        MessageDto dto = chat.send("alice", "c1", "hello", "k1");
+        MessageDto dto = chat.send("alice", "c1", "hello", "k1", null, null);
         assertThat(dto.id()).isEqualTo(stored.id);
         verify(messages, never()).save(any());
         verifyNoInteractions(notifier);
@@ -82,13 +82,13 @@ class ChatServiceTest {
         when(messages.save(any(Message.class))).thenThrow(new DuplicateKeyException("dup"));
         when(messages.findByConversationIdAndSenderIdAndClientMessageId("c1", "alice", "k2"))
                 .thenReturn(Optional.empty(), Optional.of(stored));
-        assertThat(chat.send("alice", "c1", "x", "k2").id()).isEqualTo(stored.id);
+        assertThat(chat.send("alice", "c1", "x", "k2", null, null).id()).isEqualTo(stored.id);
         verifyNoInteractions(notifier);
     }
 
     @Test
     void emptyMessageRejected() {
-        assertThatThrownBy(() -> chat.send("alice", "c1", "   ", "k3")).isInstanceOf(AppException.class);
+        assertThatThrownBy(() -> chat.send("alice", "c1", "   ", "k3", null, null)).isInstanceOf(AppException.class);
     }
 
     @Test

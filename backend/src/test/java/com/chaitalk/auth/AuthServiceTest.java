@@ -31,7 +31,7 @@ class AuthServiceTest {
     Map<String, AuthSession> sessionStore = new HashMap<>();
     AuthService auth;
     AppProps props = new AppProps(new AppProps.Jwt("test-secret-test-secret-test-secret-123", 15, 30),
-            new AppProps.Otp(10, 3, 0), "x@y.z", "http://localhost", new AppProps.RateLimit(100));
+            new AppProps.Otp(10, 3, 0), "x@y.z", "http://localhost", new AppProps.RateLimit(100), null);
 
     @BeforeEach
     void setUp() {

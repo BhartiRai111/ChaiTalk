@@ -12,5 +12,6 @@ public class User {
     public String name;
     public String passwordHash;
     public boolean emailVerified;
+    public String avatarFileId;
     public Instant createdAt = Instant.now();
 }

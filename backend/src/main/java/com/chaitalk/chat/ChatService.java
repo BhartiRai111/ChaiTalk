@@ -7,6 +7,7 @@ import com.chaitalk.chat.ChatDtos.*;
 import com.chaitalk.chat.ChatRepos.*;
 import com.chaitalk.common.AppException;
 import com.chaitalk.common.ErrorCode;
+import com.chaitalk.files.FileService;
 import com.chaitalk.realtime.RealtimeNotifier;
 import com.chaitalk.user.User;
 import com.chaitalk.user.UserDto;
@@ -36,10 +37,12 @@ public class ChatService {
     private final WorkspaceMemberRepository wsMembers;
     private final MongoTemplate mongo;
     private final RealtimeNotifier notifier;
+    private final MessageMapper mapper;
+    private final FileService fileService;
 
     public ChatService(ConversationRepository conversations, MemberRepository members, MessageRepository messages,
                        UserRepository users, WorkspaceMemberRepository wsMembers, MongoTemplate mongo,
-                       RealtimeNotifier notifier) {
+                       RealtimeNotifier notifier, MessageMapper mapper, FileService fileService) {
         this.conversations = conversations;
         this.members = members;
         this.messages = messages;
@@ -47,6 +50,8 @@ public class ChatService {
         this.wsMembers = wsMembers;
         this.mongo = mongo;
         this.notifier = notifier;
+        this.mapper = mapper;
+        this.fileService = fileService;
     }
 
     // ===================== access checks =====================
@@ -195,27 +200,35 @@ public class ChatService {
     // ===================== messages =====================
 
     /** Idempotent: sending the same clientMessageId again returns the stored message and broadcasts nothing. */
-    public MessageDto send(String me, String conversationId, String content, String clientMessageId) {
+    public MessageDto send(String me, String conversationId, String content, String clientMessageId,
+                           String replyToId, List<String> attachmentIds) {
         requireMember(conversationId, me);
         String text = content == null ? "" : content.trim();
-        if (text.isEmpty()) throw new AppException(ErrorCode.VALIDATION_FAILED, "Message cannot be empty");
+        boolean hasFiles = attachmentIds != null && !attachmentIds.isEmpty();
+        if (text.isEmpty() && !hasFiles) throw new AppException(ErrorCode.VALIDATION_FAILED, "Message cannot be empty");
         if (text.length() > 4000) throw new AppException(ErrorCode.VALIDATION_FAILED, "Message too long");
 
         Optional<Message> dup = messages.findByConversationIdAndSenderIdAndClientMessageId(conversationId, me, clientMessageId);
-        if (dup.isPresent()) return MessageDto.of(dup.get());
+        if (dup.isPresent()) return mapper.toDto(dup.get());
+
+        if (replyToId != null && !messages.findById(replyToId).filter(r -> r.conversationId.equals(conversationId)).isPresent()) {
+            throw new AppException(ErrorCode.BAD_REQUEST, "Reply target not found in this conversation");
+        }
 
         Message m = new Message();
         m.conversationId = conversationId;
         m.senderId = me;
         m.clientMessageId = clientMessageId;
         m.content = text;
+        m.replyToId = replyToId;
+        m.attachments = fileService.claim(me, conversationId, attachmentIds);
         try {
             m = messages.save(m);
         } catch (DuplicateKeyException race) {
-            return MessageDto.of(messages.findByConversationIdAndSenderIdAndClientMessageId(conversationId, me, clientMessageId).orElseThrow());
+            return mapper.toDto(messages.findByConversationIdAndSenderIdAndClientMessageId(conversationId, me, clientMessageId).orElseThrow());
         }
 
-        String preview = text.length() > 80 ? text.substring(0, 80) : text;
+        String preview = !text.isEmpty() ? (text.length() > 80 ? text.substring(0, 80) : text) : "📎 " + m.attachments.get(0).name;
         mongo.updateFirst(query(where("id").is(conversationId)),
                 new Update().set("lastMessageId", m.id).set("lastMessageAt", m.createdAt).set("lastMessagePreview", preview),
                 Conversation.class);
@@ -225,7 +238,7 @@ public class ChatService {
         mongo.updateFirst(query(where("conversationId").is(conversationId).and("userId").is(me)),
                 new Update().set("lastReadMessageId", m.id).set("unreadCount", 0), ConversationMember.class);
 
-        MessageDto dto = MessageDto.of(m);
+        MessageDto dto = mapper.toDto(m);
         notifier.toUsers(memberIds(conversationId), "MESSAGE_NEW", dto);
         return dto;
     }
@@ -246,7 +259,7 @@ public class ChatService {
         boolean hasMore = found.size() > size;
         if (hasMore) found = found.subList(0, size);
         if (!ascending) Collections.reverse(found);
-        return new MessagePage(found.stream().map(MessageDto::of).toList(), hasMore);
+        return new MessagePage(mapper.toDtos(found), hasMore);
     }
 
     public void markRead(String me, String conversationId, String messageId) {

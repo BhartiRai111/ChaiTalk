@@ -29,7 +29,7 @@ public class ChatSocketController {
 
     @MessageMapping("/chat.send")
     public void send(Principal principal, @Valid SendMessageRequest req) {
-        chat.send(userId(principal), req.conversationId(), req.content(), req.clientMessageId());
+        chat.send(userId(principal), req.conversationId(), req.content(), req.clientMessageId(), req.replyToId(), req.attachmentIds());
     }
 
     @MessageMapping("/chat.typing")

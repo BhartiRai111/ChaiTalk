@@ -34,6 +34,17 @@ public class GlobalExceptionHandler {
         return build(ErrorCode.BAD_REQUEST, "Malformed request body", null);
     }
 
+    @ExceptionHandler(org.springframework.web.multipart.MaxUploadSizeExceededException.class)
+    ResponseEntity<ApiError> tooLarge(org.springframework.web.multipart.MaxUploadSizeExceededException e) {
+        return build(ErrorCode.PAYLOAD_TOO_LARGE, "File too large (max 10 MB)", null);
+    }
+
+    @ExceptionHandler({org.springframework.web.multipart.support.MissingServletRequestPartException.class,
+            org.springframework.web.bind.MissingServletRequestParameterException.class})
+    ResponseEntity<ApiError> missingPart(Exception e) {
+        return build(ErrorCode.BAD_REQUEST, "Missing request part or parameter", null);
+    }
+
     @ExceptionHandler(NoResourceFoundException.class)
     ResponseEntity<ApiError> notFound(NoResourceFoundException e) {
         return build(ErrorCode.NOT_FOUND, "Not found", null);

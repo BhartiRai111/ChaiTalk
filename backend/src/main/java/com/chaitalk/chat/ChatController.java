@@ -46,7 +46,7 @@ public class ChatController {
     @PostMapping("/conversations/{id}/messages")
     @ResponseStatus(HttpStatus.CREATED)
     public MessageDto send(@AuthenticationPrincipal AuthUser me, @PathVariable String id, @Valid @RequestBody RestSendRequest req) {
-        return chat.send(me.userId(), id, req.content(), req.clientMessageId());
+        return chat.send(me.userId(), id, req.content(), req.clientMessageId(), req.replyToId(), req.attachmentIds());
     }
 
     @PostMapping("/conversations/{id}/read")
