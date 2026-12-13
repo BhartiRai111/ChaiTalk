@@ -1,10 +1,11 @@
 import { createContext, useContext, useEffect, useState, type ReactNode } from 'react'
-import { AUTH_KEY, clearAuth, loadAuth, publicApi, saveAuth, type StoredAuth } from './api'
+import { AUTH_KEY, clearAuth, loadAuth, publicApi, saveAuth, saveUser, type StoredAuth } from './api'
 import type { TokenResponse, User } from '../types'
 
 interface AuthCtx {
   user: User | null
   setSession: (t: TokenResponse) => void
+  updateUser: (u: User) => void
   logout: () => Promise<void>
 }
 const Ctx = createContext<AuthCtx>(null!)
@@ -23,6 +24,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const value: AuthCtx = {
     user: auth?.user ?? null,
     setSession: (t) => setAuth(saveAuth(t)),
+    updateUser: (u) => { saveUser(u); setAuth(loadAuth()) },
     logout: async () => {
       const cur = loadAuth()
       clearAuth()

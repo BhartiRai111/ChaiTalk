@@ -1,9 +1,10 @@
 import { useEffect, useState, type ReactNode } from 'react'
 import { Link } from 'react-router-dom'
-import { api, ApiError, post } from '../lib/api'
+import { api, ApiError, post, uploadFile } from '../lib/api'
+import { Avatar } from '../components'
 import { useAuth } from '../lib/auth'
 import { useChat } from '../lib/chat'
-import type { Conversation, User } from '../types'
+import type { Conversation, SearchHit, User } from '../types'
 import ChatView, { convTitle } from './ChatView'
 
 function Modal({ title, onClose, children }: { title: string; onClose: () => void; children: ReactNode }) {
@@ -142,13 +143,61 @@ function NewChat({ onDone }: { onDone: () => void }) {
   )
 }
 
-type ModalKind = 'workspace' | 'channel' | 'browse' | 'invite' | 'chat' | null
+function SearchResults({ q, onDone }: { q: string; onDone: () => void }) {
+  const { conversations, names, open } = useChat()
+  const [hits, setHits] = useState<SearchHit[] | null>(null)
+  const [error, setError] = useState('')
+  useEffect(() => { api<SearchHit[]>(`/api/search?q=${encodeURIComponent(q)}`).then(setHits).catch((e) => setError(errText(e))) }, [q])
+  return (
+    <div>
+      {error && <div className="error">{error}</div>}
+      {hits === null && !error && <div className="muted">Searching…</div>}
+      {hits?.length === 0 && <div className="muted">No messages match "{q}". Search finds whole words ("meeting" matches "Meeting!" but not "meet").</div>}
+      {hits?.map((h) => {
+        const c = conversations.find((x) => x.id === h.conversationId)
+        return (
+          <button className="hit" key={h.message.id} onClick={() => { open(h.conversationId); onDone() }}>
+            <div className="muted">{c ? convTitle(c) : 'Conversation'} · {names[h.message.senderId] ?? '…'} · {new Date(h.message.createdAt).toLocaleString()}</div>
+            <div>{h.message.content}</div>
+          </button>
+        )
+      })}
+    </div>
+  )
+}
+
+function Profile({ onDone }: { onDone: () => void }) {
+  const { user, updateUser } = useAuth()
+  const [error, setError] = useState('')
+  const [busy, setBusy] = useState(false)
+  const change = async (f: File | undefined) => {
+    if (!f) return
+    setError(''); setBusy(true)
+    try { updateUser(await uploadFile(f, '/api/users/me/avatar')) } catch (e) { setError(errText(e)) } finally { setBusy(false) }
+  }
+  return (
+    <div className="profile">
+      <Avatar name={user!.name} fileId={user!.avatarFileId} size={96} />
+      <div><b>{user!.name}</b><div className="muted">{user!.email}</div></div>
+      <label className="upload-btn">{busy ? 'Uploading…' : 'Change profile picture'}
+        <input type="file" accept="image/png,image/jpeg,image/gif,image/webp" hidden onChange={(e) => void change(e.target.files?.[0])} />
+      </label>
+      <div className="muted">PNG, JPEG, GIF or WebP, up to 2 MB.</div>
+      {error && <div className="error">{error}</div>}
+      <button className="link" onClick={onDone}>Done</button>
+    </div>
+  )
+}
+
+type ModalKind = 'workspace' | 'channel' | 'browse' | 'invite' | 'chat' | 'search' | 'profile' | null
 
 export default function Shell() {
   const { user } = useAuth()
   const chat = useChat()
   const { workspaces, activeWorkspace, conversations, activeId, open, invites, status, online } = chat
   const [modal, setModal] = useState<ModalKind>(null)
+  const [query, setQuery] = useState('')
+  const [searched, setSearched] = useState('')
   const close = () => setModal(null)
 
   const ws = activeWorkspace
@@ -179,6 +228,9 @@ export default function Shell() {
           </select>
           <button className="icon" title="New workspace" onClick={() => setModal('workspace')}>＋</button>
         </div>
+        <form className="search" onSubmit={(e) => { e.preventDefault(); if (query.trim().length >= 2) { setSearched(query.trim()); setModal('search') } }}>
+          <input placeholder="🔍 Search messages" value={query} onChange={(e) => setQuery(e.target.value)} />
+        </form>
         <div className={`conn ${status}`}>{status === 'online' ? '● Live' : status === 'connecting' ? '● Connecting…' : '● Offline, retrying'}</div>
 
         {invites.length > 0 && (
@@ -216,6 +268,7 @@ export default function Shell() {
           {dms.map((c) => (
             <button key={c.id} className={`item ${c.id === activeId ? 'active' : ''}`} onClick={() => open(c.id)}>
               <span>
+                {c.type === 'DIRECT' && c.peer && <Avatar name={c.peer.name} fileId={c.peer.avatarFileId} size={20} />}
                 {c.type === 'DIRECT' && <span className={`dot ${c.peer && online.has(c.peer.id) ? 'on' : ''}`} />}
                 {convTitle(c)}
               </span>{unreadBadge(c)}
@@ -224,7 +277,7 @@ export default function Shell() {
         </div>
 
         <div className="me">
-          <span>{user?.name}</span>
+          <button className="me-btn" onClick={() => setModal('profile')}><Avatar name={user?.name ?? '?'} fileId={user?.avatarFileId} size={24} /> {user?.name}</button>
           <Link to="/sessions">Sessions</Link>
         </div>
       </aside>
@@ -243,6 +296,8 @@ export default function Shell() {
       {modal === 'channel' && ws && <Modal title="New channel" onClose={close}><CreateChannel wsId={ws.id} onDone={close} /></Modal>}
       {modal === 'browse' && ws && <Modal title="Browse channels" onClose={close}><BrowseChannels wsId={ws.id} onDone={close} /></Modal>}
       {modal === 'invite' && ws && <Modal title={`Invite to ${ws.name}`} onClose={close}><InviteMember wsId={ws.id} onDone={close} /></Modal>}
+      {modal === 'search' && <Modal title={`Results for "${searched}"`} onClose={close}><SearchResults q={searched} onDone={close} /></Modal>}
+      {modal === 'profile' && <Modal title="Your profile" onClose={close}><Profile onDone={close} /></Modal>}
       {modal === 'chat' && <Modal title="New chat" onClose={close}><NewChat onDone={close} /></Modal>}
     </div>
   )

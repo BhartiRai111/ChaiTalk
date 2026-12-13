@@ -26,7 +26,7 @@ public final class ChatDtos {
 
     public record MessagePage(List<MessageDto> messages, boolean hasMore) {}
 
-    public record MemberDto(String userId, String name, String lastReadMessageId, String lastDeliveredMessageId) {}
+    public record MemberDto(String userId, String name, String avatarFileId, String lastReadMessageId, String lastDeliveredMessageId) {}
 
     public record SendMessageRequest(@NotBlank String conversationId, @Size(max = 4000) String content,
                                      @NotBlank @Size(max = 64) String clientMessageId, String replyToId,

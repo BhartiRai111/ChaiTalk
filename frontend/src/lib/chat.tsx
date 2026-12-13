@@ -2,7 +2,7 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 import { api, post } from './api'
 import { useAuth } from './auth'
 import { createRealtime, type Realtime, type ServerEvent, type SocketStatus } from './realtime'
-import type { Conversation, Invite, Member, Message, MessagePage, Workspace } from '../types'
+import type { Attachment, Conversation, Invite, Member, Message, MessagePage, Workspace } from '../types'
 
 const PAGE = 30
 const MAX_TRIES = 5
@@ -21,7 +21,14 @@ function upsert(list: Message[], msg: Message): Message[] {
   return normalize([...without, msg])
 }
 
-interface OutboxItem { conversationId: string; content: string; tries: number; lastTry: number }
+interface OutboxItem { conversationId: string; content: string; replyToId: string | null; attachmentIds: string[]; tries: number; lastTry: number }
+
+/** Replace messages we already have by their fresh version (edits/reactions/deletes), add unknown ones. */
+function mergeFresh(list: Message[], fresh: Message[]): Message[] {
+  const byId = new Map(fresh.map((m) => [m.id, m]))
+  const merged = list.map((m) => byId.get(m.id) ?? m)
+  return fresh.reduce((acc, m) => (acc.some((x) => x.id === m.id) ? acc : upsert(acc, m)), merged)
+}
 
 interface ChatCtx {
   me: string
@@ -39,7 +46,12 @@ interface ChatCtx {
   typing: Record<string, string[]>
   online: Set<string>
   names: Record<string, string>
-  send(conversationId: string, content: string): void
+  avatars: Record<string, string | null | undefined>
+  send(conversationId: string, content: string, opts?: { replyTo?: Message | null; attachments?: Attachment[] }): void
+  edit(messageId: string, content: string): Promise<void>
+  remove(messageId: string): Promise<void>
+  react(message: Message, emoji: string): Promise<void>
+  pin(message: Message): Promise<void>
   retry(conversationId: string, clientMessageId: string): void
   loadOlder(conversationId: string): Promise<void>
   setTyping(conversationId: string, typing: boolean): void
@@ -68,6 +80,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
   const [typing, setTypingState] = useState<Record<string, string[]>>({})
   const [online, setOnline] = useState<Set<string>>(new Set())
   const [names, setNames] = useState<Record<string, string>>({})
+  const [avatars, setAvatars] = useState<Record<string, string | null | undefined>>({})
 
   // Refs give long-lived socket callbacks access to the latest state without re-subscribing.
   const rt = useRef<Realtime | null>(null)
@@ -100,6 +113,11 @@ export function ChatProvider({ children }: { children: ReactNode }) {
       for (const c of convs) if (c.peer) next[c.peer.id] = c.peer.name
       return next
     })
+    setAvatars((a) => {
+      const next = { ...a }
+      for (const c of convs) if (c.peer) next[c.peer.id] = c.peer.avatarFileId
+      return next
+    })
   }, [])
 
   const refresh = useCallback(async () => {
@@ -112,6 +130,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
     const m = await api<Member[]>(`/api/conversations/${id}/members`)
     setMembers((x) => ({ ...x, [id]: m }))
     setNames((n) => ({ ...n, ...Object.fromEntries(m.map((u) => [u.userId, u.name])) }))
+    setAvatars((a) => ({ ...a, ...Object.fromEntries(m.map((u) => [u.userId, u.avatarFileId])) }))
   }, [])
 
   const loadLatest = useCallback(async (id: string) => {
@@ -143,6 +162,9 @@ export function ChatProvider({ children }: { children: ReactNode }) {
           after = page.messages[page.messages.length - 1].id
           if (!page.hasMore) break
         }
+        // edits, reactions and deletes of OLD messages happened while we were away: refresh the newest page too
+        const latest = await api<MessagePage>(`/api/conversations/${id}/messages?limit=50`)
+        setMessages((m) => ({ ...m, [id]: mergeFresh(m[id] ?? [], latest.messages) }))
       } catch { /* conversation may be gone; next resync will retry */ }
     }
     const peers = convsRef.current.flatMap((c) => (c.peer ? [c.peer.id] : []))
@@ -188,6 +210,11 @@ export function ChatProvider({ children }: { children: ReactNode }) {
           // let state settle, then mark as read if this is the open, visible conversation
           setTimeout(() => readLatestIfVisible(msg.conversationId), 0)
         }
+        break
+      }
+      case 'MESSAGE_UPDATED': {
+        const msg = e.data as Message
+        setMessages((m) => (m[msg.conversationId] ? { ...m, [msg.conversationId]: mergeFresh(m[msg.conversationId], [msg]) } : m))
         break
       }
       case 'READ': {
@@ -245,10 +272,10 @@ export function ChatProvider({ children }: { children: ReactNode }) {
     if (!item) return
     item.tries++
     item.lastTry = Date.now()
-    const body = { conversationId: item.conversationId, content: item.content, clientMessageId }
+    const body = { conversationId: item.conversationId, content: item.content, clientMessageId, replyToId: item.replyToId, attachmentIds: item.attachmentIds }
     if (rt.current?.publish('/app/chat.send', body)) return
     // socket down: fall back to REST (idempotent thanks to clientMessageId)
-    post<Message>(`/api/conversations/${item.conversationId}/messages`, { content: item.content, clientMessageId })
+    post<Message>(`/api/conversations/${item.conversationId}/messages`, { content: item.content, clientMessageId, replyToId: item.replyToId, attachmentIds: item.attachmentIds })
       .then((msg) => onEvent({ type: 'MESSAGE_NEW', data: msg }))
       .catch(() => {})
   }, [onEvent])
@@ -266,21 +293,38 @@ export function ChatProvider({ children }: { children: ReactNode }) {
     return () => window.clearInterval(t)
   }, [deliver])
 
-  const send = useCallback((conversationId: string, raw: string) => {
+  const send = useCallback((conversationId: string, raw: string, opts?: { replyTo?: Message | null; attachments?: Attachment[] }) => {
     const content = raw.trim()
-    if (!content) return
+    const attachments = opts?.attachments ?? []
+    if (!content && attachments.length === 0) return
     const clientMessageId = crypto.randomUUID()
-    const pending: Message = { id: `tmp-${clientMessageId}`, conversationId, senderId: me, clientMessageId, content, createdAt: new Date().toISOString(), status: 'sending' }
+    const replyTo = opts?.replyTo ?? null
+    const pending: Message = {
+      id: `tmp-${clientMessageId}`, conversationId, senderId: me, clientMessageId, content, createdAt: new Date().toISOString(),
+      status: 'sending', replyToId: replyTo?.id ?? null,
+      replyPreview: replyTo ? { id: replyTo.id, senderId: replyTo.senderId, snippet: replyTo.content.slice(0, 100), deleted: false } : null,
+      editedAt: null, deleted: false, pinned: false, pinnedBy: null, reactions: {}, attachments,
+    }
     setMessages((m) => ({ ...m, [conversationId]: normalize([...(m[conversationId] ?? []), pending]) }))
-    outbox.current.set(clientMessageId, { conversationId, content, tries: 0, lastTry: 0 })
+    outbox.current.set(clientMessageId, { conversationId, content, replyToId: pending.replyToId, attachmentIds: attachments.map((a) => a.id), tries: 0, lastTry: 0 })
     deliver(clientMessageId)
   }, [me, deliver])
+
+  // Edits, deletes, reactions and pins go over REST; the server pushes MESSAGE_UPDATED to everyone, including us.
+  const applyUpdate = useCallback((msg: Message) => onEvent({ type: 'MESSAGE_UPDATED', data: msg }), [onEvent])
+  const edit = useCallback(async (id: string, content: string) => applyUpdate(await api<Message>(`/api/messages/${id}`, { method: 'PATCH', body: JSON.stringify({ content }) })), [applyUpdate])
+  const remove = useCallback(async (id: string) => applyUpdate(await api<Message>(`/api/messages/${id}`, { method: 'DELETE' })), [applyUpdate])
+  const react = useCallback(async (m: Message, emoji: string) => {
+    const mine = m.reactions[emoji]?.includes(me)
+    applyUpdate(await api<Message>(`/api/messages/${m.id}/reactions/${encodeURIComponent(emoji)}`, { method: mine ? 'DELETE' : 'PUT' }))
+  }, [me, applyUpdate])
+  const pin = useCallback(async (m: Message) => applyUpdate(await api<Message>(`/api/messages/${m.id}/pin`, { method: m.pinned ? 'DELETE' : 'PUT' })), [applyUpdate])
 
   const retry = useCallback((conversationId: string, clientMessageId: string) => {
     const msg = (msgsRef.current[conversationId] ?? []).find((m) => m.clientMessageId === clientMessageId)
     if (!msg) return
     setMessages((m) => ({ ...m, [conversationId]: m[conversationId].map((x) => (x.clientMessageId === clientMessageId ? { ...x, status: 'sending' } : x)) }))
-    outbox.current.set(clientMessageId, { conversationId, content: msg.content, tries: 0, lastTry: 0 })
+    outbox.current.set(clientMessageId, { conversationId, content: msg.content, replyToId: msg.replyToId, attachmentIds: msg.attachments.map((a) => a.id), tries: 0, lastTry: 0 })
     deliver(clientMessageId)
   }, [deliver])
 
@@ -328,7 +372,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
 
   const value: ChatCtx = {
     me, status, workspaces, activeWorkspace, selectWorkspace, invites, conversations, activeId, open, messages, hasMore,
-    members, typing, online, names, send, retry, loadOlder, setTyping, refresh, refreshWorkspaces, startDm, leave,
+    members, typing, online, names, avatars, send, edit, remove, react, pin, retry, loadOlder, setTyping, refresh, refreshWorkspaces, startDm, leave,
   }
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>
 }

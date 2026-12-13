@@ -20,11 +20,15 @@ export function saveAuth(t: TokenResponse) {
   return a
 }
 export function clearAuth() { localStorage.removeItem(KEY) }
+export function saveUser(user: User) {
+  const a = loadAuth()
+  if (a) localStorage.setItem(KEY, JSON.stringify({ ...a, user }))
+}
 export const AUTH_KEY = KEY
 
 async function raw(path: string, init: RequestInit = {}, token?: string) {
   const headers = new Headers(init.headers)
-  if (init.body) headers.set('Content-Type', 'application/json')
+  if (typeof init.body === 'string') headers.set('Content-Type', 'application/json') // FormData sets its own boundary
   if (token) headers.set('Authorization', `Bearer ${token}`)
   const res = await fetch(path, { ...init, headers })
   if (!res.ok) {
@@ -83,3 +87,33 @@ export const publicApi = <T = unknown>(path: string, body: unknown) =>
 export const post = <T = unknown>(path: string, body?: unknown) =>
   api<T>(path, { method: 'POST', body: body === undefined ? undefined : JSON.stringify(body) })
 export const del = (path: string) => api(path, { method: 'DELETE' })
+
+export interface UploadedFile { id: string; name: string; contentType: string; size: number }
+export function uploadFile(file: File, path = '/api/files'): Promise<any> {
+  const fd = new FormData()
+  fd.append('file', file)
+  return api(path, { method: 'POST', body: fd })
+}
+
+/** Files are access-controlled, so <img src> cannot be used (no Authorization header): fetch the bytes, show a blob URL. */
+const blobCache = new Map<string, Promise<string>>()
+export function fileBlobUrl(id: string): Promise<string> {
+  let p = blobCache.get(id)
+  if (!p) {
+    p = (async () => {
+      const token = await validAccessToken()
+      const res = await fetch(`/api/files/${id}`, { headers: { Authorization: `Bearer ${token}` } })
+      if (!res.ok) throw new Error('file ' + res.status)
+      return URL.createObjectURL(await res.blob())
+    })()
+    p.catch(() => blobCache.delete(id))
+    blobCache.set(id, p)
+  }
+  return p
+}
+export async function downloadFile(id: string, name: string) {
+  const a = document.createElement('a')
+  a.href = await fileBlobUrl(id)
+  a.download = name
+  a.click()
+}

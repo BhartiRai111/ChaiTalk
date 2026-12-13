@@ -193,8 +193,11 @@ public class ChatService {
         List<ConversationMember> list = members.findByConversationId(conversationId);
         Map<String, User> byId = users.findAllById(list.stream().map(m -> m.userId).toList()).stream()
                 .collect(Collectors.toMap(u -> u.id, Function.identity()));
-        return list.stream().map(m -> new MemberDto(m.userId, byId.containsKey(m.userId) ? byId.get(m.userId).name : "?",
-                m.lastReadMessageId, m.lastDeliveredMessageId)).toList();
+        return list.stream().map(m -> {
+            User u = byId.get(m.userId);
+            return new MemberDto(m.userId, u == null ? "?" : u.name, u == null ? null : u.avatarFileId,
+                    m.lastReadMessageId, m.lastDeliveredMessageId);
+        }).toList();
     }
 
     // ===================== messages =====================

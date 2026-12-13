@@ -1,4 +1,4 @@
-export interface User { id: string; email: string; name: string }
+export interface User { id: string; email: string; name: string; avatarFileId?: string | null }
 export interface TokenResponse { accessToken: string; refreshToken: string; expiresIn: number; user: User }
 export interface Workspace { id: string; name: string; role: 'OWNER' | 'ADMIN' | 'MEMBER' }
 export interface WsMember { user: User; role: string }
@@ -17,6 +17,8 @@ export interface Conversation {
   peer: User | null
   joined: boolean
 }
+export interface Attachment { id: string; name: string; contentType: string; size: number }
+export interface ReplyPreview { id: string; senderId: string; snippet: string; deleted: boolean }
 export interface Message {
   id: string
   conversationId: string
@@ -24,10 +26,21 @@ export interface Message {
   clientMessageId: string
   content: string
   createdAt: string
+  replyToId: string | null
+  replyPreview: ReplyPreview | null
+  editedAt: string | null
+  deleted: boolean
+  pinned: boolean
+  pinnedBy: string | null
+  reactions: Record<string, string[]>
+  attachments: Attachment[]
   /** client-only: pending until the server echoes it back */
   status?: 'sending' | 'failed'
 }
 export interface MessagePage { messages: Message[]; hasMore: boolean }
-export interface Member { userId: string; name: string; lastReadMessageId: string | null; lastDeliveredMessageId: string | null }
+export interface Member { userId: string; name: string; avatarFileId: string | null; lastReadMessageId: string | null; lastDeliveredMessageId: string | null }
 export interface SessionInfo { id: string; device: string; ip: string; createdAt: string; lastUsedAt: string; current: boolean }
 export interface ApiErrorBody { code: string; message: string; fieldErrors?: Record<string, string>; requestId?: string }
+
+export interface SearchHit { message: Message; conversationId: string }
+export const REACTIONS = ['👍', '❤️', '😂', '🎉', '😮', '😢', '🙏', '✅']

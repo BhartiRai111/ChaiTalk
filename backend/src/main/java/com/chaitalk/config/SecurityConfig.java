@@ -49,7 +49,7 @@ public class SecurityConfig {
     private CorsConfigurationSource cors(AppProps props) {
         CorsConfiguration c = new CorsConfiguration();
         c.setAllowedOrigins(Arrays.stream(props.corsOrigins().split(",")).map(String::trim).toList());
-        c.setAllowedMethods(List.of("GET", "POST", "PUT", "DELETE", "OPTIONS"));
+        c.setAllowedMethods(List.of("GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"));
         c.setAllowedHeaders(List.of("*"));
         c.setExposedHeaders(List.of("X-Request-Id"));
         UrlBasedCorsConfigurationSource src = new UrlBasedCorsConfigurationSource();
