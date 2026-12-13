@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { api, downloadFile, uploadFile, type UploadedFile } from '../lib/api'
 import { useChat } from '../lib/chat'
 import { Avatar, AuthImg, formatSize } from '../components'
@@ -11,6 +11,14 @@ export function convTitle(c: Conversation) {
 }
 
 const isPending = (m: Message) => m.id.startsWith('tmp-')
+
+/** Highlight @Name for people who are in this conversation. Longest names first so "@Asha Rao" wins over "@Asha". */
+function withMentions(text: string, names: string[]): ReactNode {
+  const esc = names.filter(Boolean).sort((a, b) => b.length - a.length).map((n) => n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
+  if (esc.length === 0) return text
+  const re = new RegExp(`(?<![\\w@])(@(?:${esc.join('|')}))(?!\\w)`, 'gi')
+  return text.split(re).map((part, i) => (i % 2 === 1 ? <span className="mention-tag" key={i}>{part}</span> : <Fragment key={i}>{part}</Fragment>))
+}
 
 function Attachments({ items }: { items: Attachment[] }) {
   const [zoom, setZoom] = useState<string | null>(null)
@@ -47,8 +55,8 @@ function PinsModal({ conv, onClose }: { conv: Conversation; onClose: () => void 
   )
 }
 
-function MessageRow({ m, conv, others, isLastMine, onReply }: {
-  m: Message; conv: Conversation; others: ReturnType<typeof useChat>['members'][string]; isLastMine: boolean; onReply: (m: Message) => void
+function MessageRow({ m, conv, others, isLastMine, onReply, mentionNames }: {
+  m: Message; conv: Conversation; others: ReturnType<typeof useChat>['members'][string]; isLastMine: boolean; onReply: (m: Message) => void; mentionNames: string[]
 }) {
   const { me, names, avatars, workspaces, retry, react, pin, edit, remove } = useChat()
   const mine = m.senderId === me
@@ -114,7 +122,7 @@ function MessageRow({ m, conv, others, isLastMine, onReply }: {
                 onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); void saveEdit() } if (e.key === 'Escape') setEditing(false) }} />
               <button onClick={saveEdit}>Save</button> <button className="link" onClick={() => setEditing(false)}>Cancel</button>
             </div>
-          ) : m.content}
+          ) : withMentions(m.content, mentionNames)}
           {m.attachments.length > 0 && <Attachments items={m.attachments} />}
         </div>
       </div>
@@ -137,7 +145,7 @@ function MessageRow({ m, conv, others, isLastMine, onReply }: {
 }
 
 export default function ChatView({ conv }: { conv: Conversation }) {
-  const { me, messages, hasMore, members, typing, online, names, send, loadOlder, setTyping, leave, status } = useChat()
+  const { me, messages, hasMore, members, typing, online, names, send, loadOlder, setTyping, leave, status, setMuted, setBlocked, reloadMembers } = useChat()
   const list = messages[conv.id]
   const others = members[conv.id] ?? []
   const [text, setText] = useState('')
@@ -146,6 +154,19 @@ export default function ChatView({ conv }: { conv: Conversation }) {
   const [uploading, setUploading] = useState(0)
   const [uploadError, setUploadError] = useState('')
   const [showPins, setShowPins] = useState(false)
+  const [mention, setMention] = useState<{ query: string; start: number } | null>(null)
+  const [mentionIdx, setMentionIdx] = useState(0)
+  const [actionError, setActionError] = useState('')
+  const area = useRef<HTMLTextAreaElement>(null)
+  const caretAfter = useRef<number | null>(null)
+  // place the caret right after the inserted @name, in the same commit as the new text (no timing race with typing)
+  useLayoutEffect(() => {
+    if (caretAfter.current === null || !area.current) return
+    area.current.focus(); area.current.setSelectionRange(caretAfter.current, caretAfter.current); caretAfter.current = null
+  }, [text])
+  const mentionNames = useMemo(() => others.map((u) => u.name), [others]) // includes me: my own @name is highlighted too
+  const candidates = mention
+    ? others.filter((u) => u.userId !== me && u.name.toLowerCase().includes(mention.query.toLowerCase())).slice(0, 6) : []
   const box = useRef<HTMLDivElement>(null)
   const fileInput = useRef<HTMLInputElement>(null)
   const stick = useRef(true)          // follow new messages only while the user is at the bottom
@@ -183,8 +204,21 @@ export default function ChatView({ conv }: { conv: Conversation }) {
     setTyping(conv.id, false)
   }
 
+  const pickMention = (name: string) => {
+    if (!mention || !area.current) return
+    const caret = area.current.selectionStart
+    const next = `${text.slice(0, mention.start)}@${name} ${text.slice(caret)}`
+    setText(next); setMention(null)
+    const pos = mention.start + name.length + 2
+    caretAfter.current = pos
+  }
+
   const onChange = (v: string) => {
     setText(v)
+    // "@" at the start or after whitespace, followed by name characters, right before the caret
+    const caret = area.current?.selectionStart ?? v.length
+    const m = /(?:^|\s)@([^\s@]{0,30})$/.exec(v.slice(0, caret))
+    if (m && conv.type !== 'DIRECT') { if (!mention) void reloadMembers(conv.id).catch(() => {}); setMention({ query: m[1], start: caret - m[1].length - 1 }); setMentionIdx(0) } else setMention(null)
     if (!v) return
     setTyping(conv.id, true)
     window.clearTimeout(stopTyping.current)
@@ -217,10 +251,13 @@ export default function ChatView({ conv }: { conv: Conversation }) {
           {conv.type !== 'DIRECT' && <span className="muted"> · {others.length} members</span>}
         </div>
         <div>
+          <button className="link" title={conv.muted ? 'Unmute' : 'Mute notifications'} onClick={() => { setActionError(''); setMuted(conv.id, !conv.muted).catch((e) => setActionError(e.message)) }}>{conv.muted ? '🔕 Muted' : '🔔'}</button>{' · '}
+          {conv.type === 'DIRECT' && conv.peer && <><button className="link" onClick={() => { setActionError(''); if (conv.blockedByMe || window.confirm(`Block ${conv.peer!.name}? Neither of you will be able to message the other.`)) setBlocked(conv.peer!.id, !conv.blockedByMe).catch((e) => setActionError(e.message)) }}>{conv.blockedByMe ? 'Unblock' : 'Block'}</button>{' · '}</>}
           <button className="link" onClick={() => setShowPins(true)}>📌 Pinned</button>
           {conv.type === 'CHANNEL' && conv.name !== 'general' && <> · <button className="link" onClick={() => leave(conv.id)}>Leave</button></>}
         </div>
       </header>
+      {actionError && <div className="banner">{actionError}</div>}
       {status !== 'online' && <div className="banner">{status === 'connecting' ? 'Connecting…' : 'Offline. Reconnecting, your messages will be sent when you are back.'}</div>}
 
       <div className="messages" ref={box} onScroll={onScroll}>
@@ -228,7 +265,7 @@ export default function ChatView({ conv }: { conv: Conversation }) {
         {!list && <div className="muted center">Loading…</div>}
         {list?.length === 0 && <div className="muted center">No messages yet. Say hello!</div>}
         {list?.map((m) => (
-          <MessageRow key={m.clientMessageId || m.id} m={m} conv={conv} others={others} isLastMine={m.id === lastMine?.id} onReply={setReplyTo} />
+          <MessageRow key={m.clientMessageId || m.id} m={m} conv={conv} others={others} isLastMine={m.id === lastMine?.id} onReply={setReplyTo} mentionNames={mentionNames} />
         ))}
       </div>
 
@@ -246,16 +283,39 @@ export default function ChatView({ conv }: { conv: Conversation }) {
           {uploadError && <span className="error">{uploadError}</span>}
         </div>
       )}
-      <div className="composer">
-        <input ref={fileInput} type="file" multiple hidden onChange={(e) => void pick(e.target.files)} />
-        <button className="icon attach" title="Attach files (max 10 MB each)" onClick={() => fileInput.current?.click()} disabled={files.length >= 5}>📎</button>
-        <textarea
-          rows={1} placeholder={`Message ${convTitle(conv)}`} value={text}
-          onChange={(e) => onChange(e.target.value)}
-          onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); submit() } }}
-        />
-        <button onClick={submit} disabled={(!text.trim() && files.length === 0) || uploading > 0}>Send</button>
+      {conv.blockedByMe ? (
+        <div className="blocked-bar">You blocked {conv.peer?.name}. <button className="link" onClick={() => setBlocked(conv.peer!.id, false).catch((e) => setActionError(e.message))}>Unblock</button> to send messages.</div>
+      ) : (
+      <div className="composer-wrap">
+        {candidates.length > 0 && (
+          <div className="mention-list">
+            {candidates.map((u, i) => (
+              <button key={u.userId} className={i === mentionIdx ? 'sel' : ''} onMouseDown={(e) => { e.preventDefault(); pickMention(u.name) }}>
+                <Avatar name={u.name} fileId={u.avatarFileId} size={20} /> {u.name}
+              </button>
+            ))}
+          </div>
+        )}
+        <div className="composer">
+          <input ref={fileInput} type="file" multiple hidden onChange={(e) => void pick(e.target.files)} />
+          <button className="icon attach" title="Attach files (max 10 MB each)" onClick={() => fileInput.current?.click()} disabled={files.length >= 5}>📎</button>
+          <textarea
+            ref={area} rows={1} placeholder={`Message ${convTitle(conv)}`} value={text}
+            onChange={(e) => onChange(e.target.value)}
+            onKeyDown={(e) => {
+              if (candidates.length > 0) {
+                if (e.key === 'ArrowDown') { e.preventDefault(); setMentionIdx((i) => (i + 1) % candidates.length); return }
+                if (e.key === 'ArrowUp') { e.preventDefault(); setMentionIdx((i) => (i - 1 + candidates.length) % candidates.length); return }
+                if (e.key === 'Enter' || e.key === 'Tab') { e.preventDefault(); pickMention(candidates[mentionIdx].name); return }
+                if (e.key === 'Escape') { setMention(null); return }
+              }
+              if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); submit() }
+            }}
+          />
+          <button onClick={submit} disabled={(!text.trim() && files.length === 0) || uploading > 0}>Send</button>
+        </div>
       </div>
+      )}
       {showPins && <PinsModal conv={conv} onClose={() => setShowPins(false)} />}
     </section>
   )

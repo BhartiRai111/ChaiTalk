@@ -2,7 +2,8 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 import { api, post } from './api'
 import { useAuth } from './auth'
 import { createRealtime, type Realtime, type ServerEvent, type SocketStatus } from './realtime'
-import type { Attachment, Conversation, Invite, Member, Message, MessagePage, Workspace } from '../types'
+import { applyTheme } from './theme'
+import type { AppNotification, Attachment, Conversation, Invite, Member, Message, MessagePage, Settings, Workspace } from '../types'
 
 const PAGE = 30
 const MAX_TRIES = 5
@@ -59,6 +60,24 @@ interface ChatCtx {
   refreshWorkspaces(): Promise<void>
   startDm(userId: string): Promise<void>
   leave(conversationId: string): Promise<void>
+  reloadMembers(conversationId: string): Promise<void>
+  notifications: AppNotification[]
+  unreadNotifications: number
+  openNotification(n: AppNotification): void
+  markNotificationRead(id: string): Promise<void>
+  markAllNotificationsRead(): Promise<void>
+  settings: Settings | null
+  saveSettings(patch: Partial<Settings>): Promise<void>
+  setMuted(conversationId: string, muted: boolean): Promise<void>
+  setBlocked(userId: string, blocked: boolean): Promise<void>
+}
+
+/** Pop a browser notification only if the user opted in, allowed it, and isn't already looking at that conversation. */
+function desktopNotify(title: string, body: string, conversationId: string | null, active: string | null) {
+  if (typeof Notification === 'undefined' || Notification.permission !== 'granted') return
+  if (document.visibilityState === 'visible' && active === conversationId) return
+  const n = new Notification(title, { body, tag: conversationId ?? 'chaitalk' })
+  n.onclick = () => { window.focus(); n.close() }
 }
 
 const Ctx = createContext<ChatCtx>(null!)
@@ -81,6 +100,9 @@ export function ChatProvider({ children }: { children: ReactNode }) {
   const [online, setOnline] = useState<Set<string>>(new Set())
   const [names, setNames] = useState<Record<string, string>>({})
   const [avatars, setAvatars] = useState<Record<string, string | null | undefined>>({})
+  const [notifications, setNotifications] = useState<AppNotification[]>([])
+  const [unreadNotifications, setUnreadNotifications] = useState(0)
+  const [settings, setSettings] = useState<Settings | null>(null)
 
   // Refs give long-lived socket callbacks access to the latest state without re-subscribing.
   const rt = useRef<Realtime | null>(null)
@@ -96,6 +118,8 @@ export function ChatProvider({ children }: { children: ReactNode }) {
   convsRef.current = conversations
   msgsRef.current = messages
   namesRef.current = names
+  const settingsRef = useRef<Settings | null>(null)
+  settingsRef.current = settings
 
   const activeWorkspace = useMemo(
     () => workspaces.find((w) => w.id === activeWsId) ?? workspaces[0] ?? null, [workspaces, activeWsId])
@@ -126,6 +150,18 @@ export function ChatProvider({ children }: { children: ReactNode }) {
     learnNames(convs)
   }, [learnNames])
 
+  const loadNotifications = useCallback(async () => {
+    const [list, count] = await Promise.all([api<AppNotification[]>('/api/notifications'), api<{ count: number }>('/api/notifications/unread-count')])
+    setNotifications(list)
+    setUnreadNotifications(count.count)
+  }, [])
+
+  const loadSettings = useCallback(async () => {
+    const s = await api<Settings>('/api/settings')
+    setSettings(s)
+    applyTheme(s.theme) // the account's theme follows the user to every device
+  }, [])
+
   const loadMembers = useCallback(async (id: string) => {
     const m = await api<Member[]>(`/api/conversations/${id}/members`)
     setMembers((x) => ({ ...x, [id]: m }))
@@ -149,7 +185,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
 
   /** After a reconnect: fetch only what we missed (cursor `after`), per loaded conversation. */
   const resync = useCallback(async () => {
-    await Promise.all([refresh(), refreshWorkspaces()]).catch(() => {})
+    await Promise.all([refresh(), refreshWorkspaces(), loadNotifications(), loadSettings()]).catch(() => {})
     for (const [id, list] of Object.entries(msgsRef.current)) {
       const last = [...list].reverse().find((m) => !isPending(m))
       if (!last) continue
@@ -171,7 +207,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
     if (peers.length) {
       api<string[]>(`/api/presence?userIds=${peers.join(',')}`).then((ids) => setOnline(new Set(ids))).catch(() => {})
     }
-  }, [refresh, refreshWorkspaces])
+  }, [refresh, refreshWorkspaces, loadNotifications, loadSettings])
 
   // ---------- reading ----------
   const markRead = useCallback((conversationId: string, messageId: string) => {
@@ -206,7 +242,11 @@ export function ChatProvider({ children }: { children: ReactNode }) {
         }))
         if (msg.senderId !== me) {
           const conv = convsRef.current.find((c) => c.id === msg.conversationId)
-          if (conv?.type === 'DIRECT') rt.current?.publish('/app/chat.delivered', { conversationId: msg.conversationId, messageId: msg.id })
+          if (conv?.type === 'DIRECT') {
+            rt.current?.publish('/app/chat.delivered', { conversationId: msg.conversationId, messageId: msg.id })
+            const st = settingsRef.current
+            if (st?.desktop && st.notifyDirectMessages && !conv.muted) desktopNotify(conv.peer?.name ?? 'New message', msg.content.slice(0, 120), conv.id, activeRef.current)
+          }
           // let state settle, then mark as read if this is the open, visible conversation
           setTimeout(() => readLatestIfVisible(msg.conversationId), 0)
         }
@@ -248,8 +288,20 @@ export function ChatProvider({ children }: { children: ReactNode }) {
       }
       case 'CONVERSATIONS_CHANGED': void refresh(); break
       case 'INVITE_NEW': void refreshWorkspaces(); break
+      case 'NOTIFICATION_NEW': {
+        const n = e.data as AppNotification
+        setNotifications((l) => (l.some((x) => x.id === n.id) ? l : [n, ...l]))
+        setUnreadNotifications((c) => c + 1)
+        if (settingsRef.current?.desktop) {
+          const what = n.type === 'MENTION' ? 'mentioned you' : n.type === 'REPLY' ? 'replied to you' : 'invited you'
+          desktopNotify(`${n.actorName} ${what}`, n.snippet, n.conversationId, activeRef.current)
+        }
+        break
+      }
+      case 'NOTIFICATIONS_CHANGED': void loadNotifications().catch(() => {}); break
+      case 'SETTINGS_CHANGED': void Promise.all([loadSettings(), refresh()]).catch(() => {}); break
     }
-  }, [me, refresh, refreshWorkspaces, readLatestIfVisible, loadMembers])
+  }, [me, refresh, refreshWorkspaces, readLatestIfVisible, loadMembers, loadNotifications, loadSettings])
 
   // ---------- socket lifecycle ----------
   const handlers = useRef({ onEvent, resync })
@@ -260,11 +312,25 @@ export function ChatProvider({ children }: { children: ReactNode }) {
       onConnected: () => void handlers.current.resync(),
       onEvent: (e) => handlers.current.onEvent(e),
       onPresence: (p) => setOnline((s) => { const n = new Set(s); if (p.online) n.add(p.userId); else n.delete(p.userId); return n }),
-      onError: () => {},
+      onError: (err) => {
+        // The server refused a send for good (blocked, no longer a member, ...). Retrying can't help, so fail the
+        // oldest in-flight message right away instead of letting it spin for ~45s. (Errors carry no message id, but
+        // the server handles one user's sends in order, so FIFO is the right match.)
+        if (!['FORBIDDEN', 'NOT_FOUND', 'VALIDATION_FAILED'].includes(err.code)) return
+        const now = Date.now()
+        for (const [cid, item] of outbox.current) {
+          if (item.tries === 0 || now - item.lastTry > 10000) continue
+          outbox.current.delete(cid)
+          setMessages((m) => ({ ...m, [item.conversationId]: (m[item.conversationId] ?? []).map((x) => (x.clientMessageId === cid ? { ...x, status: 'failed' } : x)) }))
+          break
+        }
+      },
     })
     void refreshWorkspaces()
+    void loadNotifications().catch(() => {})
+    void loadSettings().catch(() => {})
     return () => { rt.current?.stop(); rt.current = null }
-  }, [refreshWorkspaces])
+  }, [refreshWorkspaces, loadNotifications, loadSettings])
 
   // ---------- sending with retry ----------
   const deliver = useCallback((clientMessageId: string) => {
@@ -370,9 +436,50 @@ export function ChatProvider({ children }: { children: ReactNode }) {
     await refresh()
   }, [refresh])
 
+  const markNotificationRead = useCallback(async (id: string) => {
+    setNotifications((l) => l.map((n) => (n.id === id ? { ...n, read: true } : n)))
+    setUnreadNotifications((c) => Math.max(0, c - 1))
+    try { await post(`/api/notifications/${id}/read`) } catch { void loadNotifications().catch(() => {}) }
+  }, [loadNotifications])
+
+  const markAllNotificationsRead = useCallback(async () => {
+    setNotifications((l) => l.map((n) => ({ ...n, read: true })))
+    setUnreadNotifications(0)
+    try { await post('/api/notifications/read-all') } catch { void loadNotifications().catch(() => {}) }
+  }, [loadNotifications])
+
+  const openNotification = useCallback((n: AppNotification) => {
+    if (n.conversationId) open(n.conversationId)
+    if (!n.read) void markNotificationRead(n.id)
+  }, [open, markNotificationRead])
+
+  const saveSettings = useCallback(async (patch: Partial<Settings>) => {
+    const cur = settingsRef.current
+    if (!cur) return
+    const next = { ...cur, ...patch }
+    setSettings(next) // optimistic; the server answer below is the truth
+    if (patch.theme) applyTheme(patch.theme)
+    try {
+      const saved = await api<Settings>('/api/settings', { method: 'PUT', body: JSON.stringify({
+        notifyMentions: next.notifyMentions, notifyReplies: next.notifyReplies, notifyDirectMessages: next.notifyDirectMessages, desktop: next.desktop, theme: next.theme }) })
+      setSettings(saved)
+    } catch (e) { setSettings(cur); applyTheme(cur.theme); throw e }
+  }, [])
+
+  const setMuted = useCallback(async (conversationId: string, muted: boolean) => {
+    await api(`/api/conversations/${conversationId}/mute`, { method: muted ? 'PUT' : 'DELETE' })
+    setConversations((cs) => cs.map((c) => (c.id === conversationId ? { ...c, muted } : c)))
+  }, [])
+
+  const setBlocked = useCallback(async (userId: string, blocked: boolean) => {
+    await api(`/api/blocks/${userId}`, { method: blocked ? 'PUT' : 'DELETE' })
+    await refresh()
+  }, [refresh])
+
   const value: ChatCtx = {
     me, status, workspaces, activeWorkspace, selectWorkspace, invites, conversations, activeId, open, messages, hasMore,
-    members, typing, online, names, avatars, send, edit, remove, react, pin, retry, loadOlder, setTyping, refresh, refreshWorkspaces, startDm, leave,
+    members, typing, online, names, avatars, send, edit, remove, react, pin, retry, loadOlder, setTyping, refresh, refreshWorkspaces, startDm, leave, reloadMembers: loadMembers,
+    notifications, unreadNotifications, openNotification, markNotificationRead, markAllNotificationsRead, settings, saveSettings, setMuted, setBlocked,
   }
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>
 }

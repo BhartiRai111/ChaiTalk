@@ -4,7 +4,7 @@ import { api, ApiError, post, uploadFile } from '../lib/api'
 import { Avatar } from '../components'
 import { useAuth } from '../lib/auth'
 import { useChat } from '../lib/chat'
-import type { Conversation, SearchHit, User } from '../types'
+import type { Conversation, SearchHit, Theme, User } from '../types'
 import ChatView, { convTitle } from './ChatView'
 
 function Modal({ title, onClose, children }: { title: string; onClose: () => void; children: ReactNode }) {
@@ -189,12 +189,76 @@ function Profile({ onDone }: { onDone: () => void }) {
   )
 }
 
-type ModalKind = 'workspace' | 'channel' | 'browse' | 'invite' | 'chat' | 'search' | 'profile' | null
+function Notifications({ onDone }: { onDone: () => void }) {
+  const { notifications, unreadNotifications, openNotification, markAllNotificationsRead } = useChat()
+  const label = { MENTION: 'mentioned you', REPLY: 'replied to you', INVITE: 'invited you to a workspace' } as const
+  return (
+    <div>
+      {unreadNotifications > 0 && <button className="link" onClick={() => void markAllNotificationsRead()}>Mark all as read</button>}
+      {notifications.length === 0 && <div className="muted">Nothing yet. Mentions, replies and invites show up here.</div>}
+      {notifications.map((n) => (
+        <button key={n.id} className={`n-item ${n.read ? '' : 'unread-n'}`} onClick={() => { openNotification(n); onDone() }}>
+          <div>{!n.read && <span className="dotn" />}{n.actorName} {label[n.type]}</div>
+          <div className="muted">{n.snippet}</div>
+          <div className="muted">{new Date(n.createdAt).toLocaleString()}</div>
+        </button>
+      ))}
+    </div>
+  )
+}
+
+function SettingsPanel() {
+  const { settings, saveSettings, setBlocked } = useChat()
+  const [blocked, setBlockedList] = useState<User[] | null>(null)
+  const [error, setError] = useState('')
+  const loadBlocked = () => api<User[]>('/api/blocks').then(setBlockedList).catch((e) => setError(errText(e)))
+  useEffect(() => { void loadBlocked() }, [])
+  if (!settings) return <div className="muted">Loading…</div>
+  const save = async (patch: Parameters<typeof saveSettings>[0]) => { setError(''); try { await saveSettings(patch) } catch (e) { setError(errText(e)) } }
+  const toggleDesktop = async (on: boolean) => {
+    if (on && typeof Notification !== 'undefined' && Notification.permission !== 'granted') {
+      if ((await Notification.requestPermission()) !== 'granted') { setError('Your browser blocked notifications for this site.'); return }
+    }
+    if (on && typeof Notification === 'undefined') { setError('This browser does not support desktop notifications.'); return }
+    await save({ desktop: on })
+  }
+  const box = (label: string, key: 'notifyMentions' | 'notifyReplies' | 'notifyDirectMessages') => (
+    <label className="check"><input type="checkbox" checked={settings[key]} onChange={(e) => void save({ [key]: e.target.checked })} /> {label}</label>
+  )
+  return (
+    <div>
+      <div className="set-group" style={{ borderTop: 0, marginTop: 0, paddingTop: 0 }}>
+        <h4>Theme</h4>
+        <select value={settings.theme} onChange={(e) => void save({ theme: e.target.value as Theme })}>
+          <option value="system">Match my device</option><option value="light">Light</option><option value="dark">Dark</option>
+        </select>
+      </div>
+      <div className="set-group">
+        <h4>Notify me about</h4>
+        {box('@mentions', 'notifyMentions')}
+        {box('Replies to my messages', 'notifyReplies')}
+        {box('Direct messages (desktop popups)', 'notifyDirectMessages')}
+        <label className="check"><input type="checkbox" checked={settings.desktop} onChange={(e) => void toggleDesktop(e.target.checked)} /> Show desktop notifications</label>
+      </div>
+      <div className="set-group">
+        <h4>Blocked people</h4>
+        {blocked?.length === 0 && <div className="muted">You haven't blocked anyone.</div>}
+        {blocked?.map((u) => (
+          <div className="row" key={u.id}><span>{u.name} <span className="muted">{u.email}</span></span>
+            <button className="link" onClick={async () => { await setBlocked(u.id, false); await loadBlocked() }}>Unblock</button></div>
+        ))}
+      </div>
+      {error && <div className="error">{error}</div>}
+    </div>
+  )
+}
+
+type ModalKind = 'workspace' | 'channel' | 'browse' | 'invite' | 'chat' | 'search' | 'profile' | 'notifications' | 'settings' | null
 
 export default function Shell() {
   const { user } = useAuth()
   const chat = useChat()
-  const { workspaces, activeWorkspace, conversations, activeId, open, invites, status, online } = chat
+  const { workspaces, activeWorkspace, conversations, activeId, open, invites, status, online, unreadNotifications } = chat
   const [modal, setModal] = useState<ModalKind>(null)
   const [query, setQuery] = useState('')
   const [searched, setSearched] = useState('')
@@ -255,7 +319,7 @@ export default function Shell() {
               </div>
               {channels.map((c) => (
                 <button key={c.id} className={`item ${c.id === activeId ? 'active' : ''}`} onClick={() => open(c.id)}>
-                  <span># {c.name}{c.privateChannel && ' 🔒'}</span>{unreadBadge(c)}
+                  <span># {c.name}{c.privateChannel && ' 🔒'}{c.muted && ' 🔕'}</span>{unreadBadge(c)}
                 </button>
               ))}
             </div>
@@ -278,7 +342,11 @@ export default function Shell() {
 
         <div className="me">
           <button className="me-btn" onClick={() => setModal('profile')}><Avatar name={user?.name ?? '?'} fileId={user?.avatarFileId} size={24} /> {user?.name}</button>
-          <Link to="/sessions">Sessions</Link>
+          <span className="me-actions">
+            <button className="icon bell" title="Notifications" onClick={() => setModal('notifications')}>🔔{unreadNotifications > 0 && <span className="unread">{unreadNotifications > 99 ? '99+' : unreadNotifications}</span>}</button>
+            <button className="icon" title="Settings" onClick={() => setModal('settings')}>⚙️</button>
+            <Link to="/sessions">Sessions</Link>
+          </span>
         </div>
       </aside>
 
@@ -298,6 +366,8 @@ export default function Shell() {
       {modal === 'invite' && ws && <Modal title={`Invite to ${ws.name}`} onClose={close}><InviteMember wsId={ws.id} onDone={close} /></Modal>}
       {modal === 'search' && <Modal title={`Results for "${searched}"`} onClose={close}><SearchResults q={searched} onDone={close} /></Modal>}
       {modal === 'profile' && <Modal title="Your profile" onClose={close}><Profile onDone={close} /></Modal>}
+      {modal === 'notifications' && <Modal title="Notifications" onClose={close}><Notifications onDone={close} /></Modal>}
+      {modal === 'settings' && <Modal title="Settings" onClose={close}><SettingsPanel /></Modal>}
       {modal === 'chat' && <Modal title="New chat" onClose={close}><NewChat onDone={close} /></Modal>}
     </div>
   )

@@ -16,6 +16,8 @@ export interface Conversation {
   lastReadMessageId: string | null
   peer: User | null
   joined: boolean
+  blockedByMe: boolean
+  muted: boolean
 }
 export interface Attachment { id: string; name: string; contentType: string; size: number }
 export interface ReplyPreview { id: string; senderId: string; snippet: string; deleted: boolean }
@@ -44,3 +46,13 @@ export interface ApiErrorBody { code: string; message: string; fieldErrors?: Rec
 
 export interface SearchHit { message: Message; conversationId: string }
 export const REACTIONS = ['👍', '❤️', '😂', '🎉', '😮', '😢', '🙏', '✅']
+
+export type Theme = 'light' | 'dark' | 'system'
+export interface AppNotification {
+  id: string; type: 'MENTION' | 'REPLY' | 'INVITE'; conversationId: string | null; messageId: string | null
+  actorId: string; actorName: string; snippet: string; read: boolean; createdAt: string
+}
+export interface Settings {
+  notifyMentions: boolean; notifyReplies: boolean; notifyDirectMessages: boolean; desktop: boolean
+  theme: Theme; mutedConversationIds: string[]
+}
