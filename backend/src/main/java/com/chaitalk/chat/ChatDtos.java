@@ -13,7 +13,8 @@ public final class ChatDtos {
 
     public record ConversationDto(String id, ConversationType type, String workspaceId, String name,
                                   boolean privateChannel, Instant lastMessageAt, String lastMessagePreview,
-                                  int unreadCount, String lastReadMessageId, UserDto peer, boolean joined) {}
+                                  int unreadCount, String lastReadMessageId, UserDto peer, boolean joined,
+                                  boolean blockedByMe, boolean muted) {}
 
     public record AttachmentDto(String id, String name, String contentType, long size) {}
 

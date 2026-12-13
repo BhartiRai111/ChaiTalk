@@ -5,9 +5,11 @@ import static org.springframework.data.mongodb.core.query.Query.query;
 
 import com.chaitalk.chat.ChatDtos.*;
 import com.chaitalk.chat.ChatRepos.*;
+import com.chaitalk.block.BlockService;
 import com.chaitalk.common.AppException;
 import com.chaitalk.common.ErrorCode;
 import com.chaitalk.files.FileService;
+import com.chaitalk.notify.NotificationService;
 import com.chaitalk.realtime.RealtimeNotifier;
 import com.chaitalk.user.User;
 import com.chaitalk.user.UserDto;
@@ -39,10 +41,13 @@ public class ChatService {
     private final RealtimeNotifier notifier;
     private final MessageMapper mapper;
     private final FileService fileService;
+    private final BlockService blocks;
+    private final NotificationService notifications;
 
     public ChatService(ConversationRepository conversations, MemberRepository members, MessageRepository messages,
                        UserRepository users, WorkspaceMemberRepository wsMembers, MongoTemplate mongo,
-                       RealtimeNotifier notifier, MessageMapper mapper, FileService fileService) {
+                       RealtimeNotifier notifier, MessageMapper mapper, FileService fileService,
+                       BlockService blocks, NotificationService notifications) {
         this.conversations = conversations;
         this.members = members;
         this.messages = messages;
@@ -52,6 +57,8 @@ public class ChatService {
         this.notifier = notifier;
         this.mapper = mapper;
         this.fileService = fileService;
+        this.blocks = blocks;
+        this.notifications = notifications;
     }
 
     // ===================== access checks =====================
@@ -73,6 +80,7 @@ public class ChatService {
         if (me.equals(otherId)) throw new AppException(ErrorCode.BAD_REQUEST, "You cannot message yourself");
         User other = users.findById(otherId).filter(u -> u.emailVerified)
                 .orElseThrow(() -> new AppException(ErrorCode.NOT_FOUND, "User not found"));
+        if (blocks.eitherWay(me, other.id)) throw new AppException(ErrorCode.FORBIDDEN, "You can't message this user");
         String key = me.compareTo(other.id) < 0 ? me + ":" + other.id : other.id + ":" + me;
         Optional<Conversation> existing = conversations.findByDirectKey(key);
         if (existing.isPresent()) return existing.get();
@@ -133,10 +141,11 @@ public class ChatService {
         requireWorkspaceMember(workspaceId, me);
         List<Conversation> all = conversations.findByWorkspaceIdAndType(workspaceId, ConversationType.CHANNEL);
         Map<String, ConversationMember> mine = membersByConversation(me, all);
+        Set<String> muted = notifications.mutedConversations(me);
         return all.stream()
                 .filter(c -> !c.privateChannel || mine.containsKey(c.id))
                 .sorted(Comparator.comparing(c -> c.name))
-                .map(c -> toDto(c, mine.get(c.id), null)).toList();
+                .map(c -> toDto(c, mine.get(c.id), null, false, muted.contains(c.id))).toList();
     }
 
     public void joinChannel(String me, String conversationId) {
@@ -182,8 +191,11 @@ public class ChatService {
         }
         Map<String, User> peers = users.findAllById(peerIds).stream().collect(Collectors.toMap(u -> u.id, Function.identity()));
 
+        Set<String> blockedByMe = blocks.blockedBy(me);
+        Set<String> muted = notifications.mutedConversations(me);
         return convs.stream()
-                .map(c -> toDto(c, byConv.get(c.id), c.type == ConversationType.DIRECT ? peers.get(peerOf(c, me)) : null))
+                .map(c -> toDto(c, byConv.get(c.id), c.type == ConversationType.DIRECT ? peers.get(peerOf(c, me)) : null,
+                        c.type == ConversationType.DIRECT && blockedByMe.contains(peerOf(c, me)), muted.contains(c.id)))
                 .sorted(Comparator.comparing((ConversationDto d) -> d.lastMessageAt() == null ? Instant.EPOCH : d.lastMessageAt()).reversed())
                 .toList();
     }
@@ -205,7 +217,10 @@ public class ChatService {
     /** Idempotent: sending the same clientMessageId again returns the stored message and broadcasts nothing. */
     public MessageDto send(String me, String conversationId, String content, String clientMessageId,
                            String replyToId, List<String> attachmentIds) {
-        requireMember(conversationId, me);
+        Conversation conv = requireMember(conversationId, me);
+        if (conv.type == ConversationType.DIRECT && blocks.eitherWay(me, peerOf(conv, me))) {
+            throw new AppException(ErrorCode.FORBIDDEN, "You can't message this user");
+        }
         String text = content == null ? "" : content.trim();
         boolean hasFiles = attachmentIds != null && !attachmentIds.isEmpty();
         if (text.isEmpty() && !hasFiles) throw new AppException(ErrorCode.VALIDATION_FAILED, "Message cannot be empty");
@@ -246,7 +261,14 @@ public class ChatService {
                 new Update().set("lastReadMessageId", m.id).set("unreadCount", 0), ConversationMember.class);
 
         MessageDto dto = mapper.toDto(m);
-        notifier.toUsers(memberIds(conversationId), "MESSAGE_NEW", dto);
+        List<String> everyone = memberIds(conversationId);
+        notifier.toUsers(everyone, "MESSAGE_NEW", dto);
+        try {
+            notifications.onMessage(conv, m, everyone);
+        } catch (RuntimeException e) {
+            // a notification problem must never fail the send; the message is already stored and delivered
+            org.slf4j.LoggerFactory.getLogger(ChatService.class).warn("Notification failed: {}", e.getMessage());
+        }
         return dto;
     }
 
@@ -332,10 +354,10 @@ public class ChatService {
         return ids[0].equals(me) ? ids[1] : ids[0];
     }
 
-    private static ConversationDto toDto(Conversation c, ConversationMember cm, User peer) {
+    private static ConversationDto toDto(Conversation c, ConversationMember cm, User peer, boolean blockedByMe, boolean muted) {
         return new ConversationDto(c.id, c.type, c.workspaceId, c.name, c.privateChannel, c.lastMessageAt,
                 c.lastMessagePreview, cm == null ? 0 : cm.unreadCount, cm == null ? null : cm.lastReadMessageId,
-                peer == null ? null : UserDto.of(peer), cm != null);
+                peer == null ? null : UserDto.of(peer), cm != null, blockedByMe, muted);
     }
 
     private static final Pattern MESSAGE_ID = Pattern.compile("^[0-9a-f]{24}:\\d{12}$");

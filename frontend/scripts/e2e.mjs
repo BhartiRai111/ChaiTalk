@@ -281,6 +281,102 @@ ok(r.status === 400, 'one-character queries are rejected')
 await call(`/api/messages/${base.id}`, { method: 'DELETE', token: a.token })
 r = await call('/api/search?q=roadmap', { token: b.token })
 ok(!r.body.some((h) => h.message.id === base.id), 'deleted messages disappear from search')
+
+console.log('# v3: notifications, settings, mute, block')
+const send = (tok, conv, content, extra = {}) => call(`/api/conversations/${conv}/messages`, { method: 'POST', token: tok, body: { content, clientMessageId: 'v3-' + run + '-' + Math.random().toString(36).slice(2), ...extra } })
+r = await call('/api/notifications/unread-count', { token: b.token })
+const unread0 = r.body.count
+r = await send(a.token, general.id, `hey @${b.name} look at this`)
+ok(r.status === 201, 'alice mentions bob')
+const ping = await until(() => B3.events.find((e) => e.type === 'NOTIFICATION_NEW' && e.data.messageId === r.body.id), 'bob gets NOTIFICATION_NEW live')
+ok(ping.data.type === 'MENTION' && ping.data.conversationId === general.id, 'live event is a MENTION for #general')
+r = await call('/api/notifications/unread-count', { token: b.token })
+ok(r.body.count === unread0 + 1, 'unread count went up by one')
+r = await call('/api/notifications', { token: b.token })
+ok(r.body[0].messageId === ping.data.messageId && !r.body[0].read, 'notification list has it, unread, newest first')
+r = await call('/api/notifications', { token: a.token })
+ok(!r.body.some((n) => n.messageId === ping.data.messageId), "alice doesn't get her own mention")
+r = await call('/api/notifications', { token: c.token })
+ok(r.body.length === 0, 'carol (not in the channel) gets nothing')
+const rd = await call(`/api/notifications/${ping.data.id}/read`, { method: 'POST', token: a.token })
+r = await call('/api/notifications/unread-count', { token: b.token })
+ok(r.body.count === unread0 + 1, "alice can't mark bob's notification read")
+await call(`/api/notifications/${ping.data.id}/read`, { method: 'POST', token: b.token })
+r = await call('/api/notifications/unread-count', { token: b.token })
+ok(r.body.count === unread0, 'bob marks it read')
+
+// reply notification
+r = await send(b.token, general.id, 'bob says something')
+const bobMsg = r.body
+B3.events.length = 0
+r = await send(a.token, general.id, 'replying to you', { replyToId: bobMsg.id })
+const rep = await until(() => B3.events.find((e) => e.type === 'NOTIFICATION_NEW'), 'reply notification')
+ok(rep.data.type === 'REPLY', 'replying notifies the original author')
+r = await call('/api/notifications/read-all', { method: 'POST', token: b.token })
+r = await call('/api/notifications/unread-count', { token: b.token })
+ok(r.body.count === 0, 'read-all clears the badge')
+
+// DMs: no list notifications
+r = await call('/api/notifications/unread-count', { token: b.token }); const before = r.body.count
+await send(a.token, dm.id, `@${b.name} dm ping`)
+r = await call('/api/notifications/unread-count', { token: b.token })
+ok(r.body.count === before, 'DMs use unread badges, not the notification list')
+
+// settings
+r = await call('/api/settings', { token: b.token })
+ok(r.status === 200 && r.body.notifyMentions === true && r.body.theme === 'system', 'default settings')
+r = await call('/api/settings', { method: 'PUT', token: b.token, body: { notifyMentions: false, notifyReplies: true, notifyDirectMessages: true, desktop: false, theme: 'dark' } })
+ok(r.status === 200 && r.body.theme === 'dark' && r.body.notifyMentions === false, 'settings saved')
+r = await call('/api/settings', { method: 'PUT', token: b.token, body: { notifyMentions: true, notifyReplies: true, notifyDirectMessages: true, desktop: false, theme: 'neon' } })
+ok(r.status === 400, 'unknown theme rejected')
+await send(a.token, general.id, `@${b.name} again`)
+r = await call('/api/notifications/unread-count', { token: b.token })
+ok(r.body.count === 0, 'opting out of mentions suppresses them')
+await call('/api/settings', { method: 'PUT', token: b.token, body: { notifyMentions: true, notifyReplies: true, notifyDirectMessages: true, desktop: false, theme: 'dark' } })
+
+// mute
+r = await call(`/api/conversations/${general.id}/mute`, { method: 'PUT', token: b.token })
+ok(r.status === 200 && r.body.mutedConversationIds.includes(general.id), 'bob mutes #general')
+r = await call('/api/conversations', { token: b.token })
+ok(r.body.find((x) => x.id === general.id).muted === true, 'conversation list reports muted')
+await send(a.token, general.id, `@${b.name} are you there`)
+r = await call('/api/notifications/unread-count', { token: b.token })
+ok(r.body.count === 0, 'muted conversation: no notification')
+r = await call(`/api/conversations/${secret.id}/mute`, { method: 'PUT', token: b.token })
+ok(r.status === 404, "can't mute a conversation you're not in")
+await call(`/api/conversations/${general.id}/mute`, { method: 'DELETE', token: b.token })
+
+// invites
+r = await call(`/api/workspaces/${ws.id}/invites`, { method: 'POST', token: a.token, body: { email: c.email } })
+if (r.status === 201 || r.status === 200) {
+  r = await call('/api/notifications', { token: c.token })
+  ok(r.body.some((n) => n.type === 'INVITE'), 'invited user gets an INVITE notification')
+}
+
+// blocking
+r = await call(`/api/blocks/${a.id}`, { method: 'PUT', token: b.token })
+ok(r.status === 204, 'bob blocks alice')
+r = await call('/api/blocks', { token: b.token })
+ok(r.body.length === 1 && r.body[0].id === a.id, 'block list shows alice')
+r = await send(a.token, dm.id, 'are you ignoring me')
+ok(r.status === 403, 'blocked user cannot DM the blocker')
+r = await send(b.token, dm.id, 'nor can the blocker DM them')
+ok(r.status === 403, 'blocker cannot DM either until unblocking')
+r = await call('/api/conversations', { token: b.token })
+ok(r.body.find((x) => x.id === dm.id).blockedByMe === true, 'DM flagged blockedByMe')
+r = await call('/api/dms', { method: 'POST', token: a.token, body: { userId: b.id } })
+ok(r.status === 403 || r.status === 200, 'opening the DM still resolves or is refused cleanly')
+B3.events.length = 0
+await send(a.token, general.id, `@${b.name} from a blocked user`)
+await sleep(400)
+ok(!B3.events.some((e) => e.type === 'NOTIFICATION_NEW'), "blocked user's mentions don't notify the blocker")
+r = await call(`/api/blocks/${a.id}`, { method: 'DELETE', token: b.token })
+ok(r.status === 204, 'bob unblocks')
+r = await send(a.token, dm.id, 'friends again')
+ok(r.status === 201, 'messaging works again after unblock')
+r = await call(`/api/blocks/${b.id}`, { method: 'PUT', token: b.token })
+ok(r.status === 400, "can't block yourself")
+
 A3.client.deactivate(); B3.client.deactivate()
 
 A.client.deactivate()

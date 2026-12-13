@@ -27,11 +27,13 @@ class ChatServiceTest {
     MongoTemplate mongo = mock(MongoTemplate.class);
     RealtimeNotifier notifier = mock(RealtimeNotifier.class);
     ChatService chat;
+    com.chaitalk.block.BlockService blocks = mock(com.chaitalk.block.BlockService.class);
 
     @BeforeEach
     void setUp() {
         chat = new ChatService(conversations, members, messages, mock(UserRepository.class),
-                mock(WorkspaceMemberRepository.class), mongo, notifier, new MessageMapper(messages), mock(com.chaitalk.files.FileService.class));
+                mock(WorkspaceMemberRepository.class), mongo, notifier, new MessageMapper(messages), mock(com.chaitalk.files.FileService.class),
+                blocks, mock(com.chaitalk.notify.NotificationService.class));
         Conversation c = new Conversation();
         c.id = "c1";
         c.type = ConversationType.GROUP;
@@ -83,6 +85,24 @@ class ChatServiceTest {
                 .thenReturn(Optional.empty(), Optional.of(stored));
         assertThat(chat.send("alice", "c1", "x", "k2", null, null).id()).isEqualTo(stored.id);
         verifyNoInteractions(notifier);
+    }
+
+    @Test
+    void blockedPairCannotMessageEachOtherInEitherDirection() {
+        Conversation dm = new Conversation();
+        dm.id = "d1";
+        dm.type = ConversationType.DIRECT;
+        dm.directKey = "alice:bob";
+        when(conversations.findById("d1")).thenReturn(Optional.of(dm));
+        when(members.existsByConversationIdAndUserId("d1", "alice")).thenReturn(true);
+        when(members.existsByConversationIdAndUserId("d1", "bob")).thenReturn(true);
+        when(blocks.eitherWay("alice", "bob")).thenReturn(true);
+        when(blocks.eitherWay("bob", "alice")).thenReturn(true);
+        for (String sender : List.of("alice", "bob")) {
+            assertThatThrownBy(() -> chat.send(sender, "d1", "hi", "k9", null, null))
+                    .isInstanceOfSatisfying(AppException.class, e -> assertThat(e.code()).isEqualTo(ErrorCode.FORBIDDEN));
+        }
+        verify(mongo, never()).insert(any(Message.class));
     }
 
     @Test

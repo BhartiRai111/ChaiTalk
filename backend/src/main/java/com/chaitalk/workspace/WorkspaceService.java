@@ -3,6 +3,7 @@ package com.chaitalk.workspace;
 import com.chaitalk.chat.ChatService;
 import com.chaitalk.common.AppException;
 import com.chaitalk.common.ErrorCode;
+import com.chaitalk.notify.NotificationService;
 import com.chaitalk.realtime.RealtimeNotifier;
 import com.chaitalk.user.User;
 import com.chaitalk.user.UserDto;
@@ -27,15 +28,18 @@ public class WorkspaceService {
     private final UserRepository users;
     private final ChatService chat;
     private final RealtimeNotifier notifier;
+    private final NotificationService notifications;
 
     public WorkspaceService(WorkspaceRepository workspaces, WorkspaceMemberRepository members, InviteRepository invites,
-                            UserRepository users, ChatService chat, RealtimeNotifier notifier) {
+                            UserRepository users, ChatService chat, RealtimeNotifier notifier,
+                            NotificationService notifications) {
         this.workspaces = workspaces;
         this.members = members;
         this.invites = invites;
         this.users = users;
         this.chat = chat;
         this.notifier = notifier;
+        this.notifications = notifications;
     }
 
     public WorkspaceDto create(String me, String name) {
@@ -84,6 +88,8 @@ public class WorkspaceService {
         i.role = role;
         i.invitedBy = me;
         i = invites.save(i);
+        final Invite i2 = i;
+        invitee.ifPresent(u -> notifications.onInvite(u.id, me, users.findById(me).map(x -> x.name).orElse("Someone"), i2.workspaceName));
         invitee.ifPresent(u -> notifier.toUsers(List.of(u.id), "INVITE_NEW", Map.of("inviteId", invites.findByEmailAndStatus(email, Invite.Status.PENDING).size())));
         return toDto(i);
     }
