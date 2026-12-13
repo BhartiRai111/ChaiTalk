@@ -7,7 +7,8 @@
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
-    "e2e": "node scripts/e2e.mjs"
+    "e2e": "node scripts/e2e.mjs",
+    "e2e:scale": "node scripts/e2e-scale.mjs"
   },
   "dependencies": {
     "@stomp/stompjs": "^7.0.0",

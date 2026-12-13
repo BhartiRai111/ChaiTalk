@@ -12,12 +12,15 @@ import org.springframework.data.mongodb.core.index.TextIndexed;
 import org.springframework.data.mongodb.core.mapping.Document;
 
 /**
- * `id` (ObjectId) is the pagination cursor: unique and time-ordered even when two messages share a millisecond.
+ * `id` = "<conversationId>:<zero-padded per-conversation sequence>": the pagination cursor. The sequence comes from an
+ * atomic $inc on the conversation, so order is exact no matter which backend instance handled the send
+ * (ObjectIds are NOT ordered across instances: two servers in the same second sort by their random machine part).
  * The unique clientMessageId index makes sends idempotent, so retries on flaky networks never duplicate.
  * Text index uses language "none": no stemming/stop-words, which suits Hinglish better than English rules.
  */
 @Document(collection = "messages", language = "none")
 @CompoundIndex(name = "dedupe", def = "{'conversationId': 1, 'senderId': 1, 'clientMessageId': 1}", unique = true)
+@CompoundIndex(name = "by_conversation", def = "{'conversationId': 1, '_id': -1}")
 @CompoundIndex(name = "pins", def = "{'conversationId': 1, 'pinned': 1}")
 public class Message {
     public static class Attachment {

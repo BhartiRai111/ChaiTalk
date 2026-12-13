@@ -42,6 +42,8 @@ class ErrorHandlingTest {
     // WebMvcTest also scans servlet Filter beans; JwtAuthFilter needs this.
     @org.springframework.test.context.bean.override.mockito.MockitoBean com.chaitalk.auth.JwtService jwtService;
 
+    @org.springframework.test.context.bean.override.mockito.MockitoBean com.chaitalk.config.RateLimiter rateLimiter;
+
     @Autowired MockMvc mvc;
 
     @Test

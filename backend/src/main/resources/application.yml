@@ -1,5 +1,5 @@
 server:
-  port: 8080
+  port: ${SERVER_PORT:8080}
 spring:
   autoconfigure:
     exclude: org.springframework.boot.autoconfigure.security.servlet.UserDetailsServiceAutoConfiguration
@@ -9,6 +9,11 @@ spring:
     mongodb:
       uri: ${MONGO_URI:mongodb://localhost:27017/chaitalk}
       auto-index-creation: true
+    redis:
+      host: ${REDIS_HOST:localhost}
+      port: ${REDIS_PORT:6379}
+      repositories:
+        enabled: false
   servlet:
     multipart:
       max-file-size: 10MB
@@ -17,6 +22,10 @@ spring:
     host: ${MAIL_HOST:localhost}
     port: ${MAIL_PORT:1025}
 management:
+  health:
+    redis:
+      # Only meaningful when REALTIME_MODE=redis; otherwise a missing Redis would make /health report DOWN.
+      enabled: ${REDIS_HEALTH:false}
   endpoints:
     web:
       exposure:
@@ -53,3 +62,6 @@ app:
       access-key: ${MINIO_ACCESS_KEY:chaitalk}
       secret-key: ${MINIO_SECRET_KEY:chaitalk-secret}
       bucket: ${MINIO_BUCKET:chaitalk}
+  realtime:
+    mode: ${REALTIME_MODE:local}
+    instance-id: ${INSTANCE_ID:local}

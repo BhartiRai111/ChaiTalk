@@ -38,24 +38,23 @@ class ChatServiceTest {
         when(conversations.findById("c1")).thenReturn(Optional.of(c));
         when(members.existsByConversationIdAndUserId("c1", "alice")).thenReturn(true);
         when(members.findByConversationId("c1")).thenReturn(List.of(member("alice"), member("bob")));
-        when(messages.save(any(Message.class))).thenAnswer(i -> {
-            Message m = i.getArgument(0);
-            m.id = "507f1f77bcf86cd799439011";
-            return m;
-        });
+        Conversation seq = new Conversation();
+        seq.seq = 7;
+        when(mongo.findAndModify(any(), any(), any(), eq(Conversation.class))).thenReturn(seq);
     }
 
     @Test
     void nonMemberGetsNotFoundNotForbidden() {
         assertThatThrownBy(() -> chat.send("mallory", "c1", "hi", "k1", null, null))
                 .isInstanceOfSatisfying(AppException.class, e -> assertThat(e.code()).isEqualTo(ErrorCode.NOT_FOUND));
-        verify(messages, never()).save(any());
+        verify(mongo, never()).insert(any(Message.class));
     }
 
     @Test
     void sendSavesBroadcastsToEveryMemberAndBumpsUnreadCounters() {
         MessageDto dto = chat.send("alice", "c1", "  hello  ", "k1", null, null);
         assertThat(dto.content()).isEqualTo("hello");
+        assertThat(dto.id()).isEqualTo("c1:000000000007"); // conversation id + atomic sequence = exact send order
         verify(notifier).toUsers(List.of("alice", "bob"), "MESSAGE_NEW", dto);
         // conversation preview, others' unread $inc, sender's read pointer
         verify(mongo, times(2)).updateFirst(any(), any(), any(Class.class));
@@ -65,21 +64,21 @@ class ChatServiceTest {
     @Test
     void retryWithSameClientMessageIdDoesNotDuplicateOrRebroadcast() {
         Message stored = new Message();
-        stored.id = "507f1f77bcf86cd799439011";
+        stored.id = "c1:000000000001";
         stored.conversationId = "c1";
         stored.content = "hello";
         when(messages.findByConversationIdAndSenderIdAndClientMessageId("c1", "alice", "k1")).thenReturn(Optional.of(stored));
         MessageDto dto = chat.send("alice", "c1", "hello", "k1", null, null);
         assertThat(dto.id()).isEqualTo(stored.id);
-        verify(messages, never()).save(any());
+        verify(mongo, never()).insert(any(Message.class));
         verifyNoInteractions(notifier);
     }
 
     @Test
     void concurrentDuplicateInsertFallsBackToStoredMessage() {
         Message stored = new Message();
-        stored.id = "507f1f77bcf86cd799439012";
-        when(messages.save(any(Message.class))).thenThrow(new DuplicateKeyException("dup"));
+        stored.id = "c1:000000000002";
+        when(mongo.insert(any(Message.class))).thenThrow(new DuplicateKeyException("dup"));
         when(messages.findByConversationIdAndSenderIdAndClientMessageId("c1", "alice", "k2"))
                 .thenReturn(Optional.empty(), Optional.of(stored));
         assertThat(chat.send("alice", "c1", "x", "k2", null, null).id()).isEqualTo(stored.id);

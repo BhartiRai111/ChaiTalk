@@ -17,6 +17,8 @@ public class Conversation {
     @Indexed(unique = true, sparse = true) public String directKey;
     public String createdBy;
     public Instant createdAt = Instant.now();
+    /** Last sequence number handed out. Message ids are "<conversationId>:<seq, 12 digits>", so they sort in send order. */
+    public long seq;
     public String lastMessageId;
     public Instant lastMessageAt;
     public String lastMessagePreview;

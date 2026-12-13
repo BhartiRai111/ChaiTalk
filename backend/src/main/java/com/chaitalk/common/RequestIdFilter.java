@@ -22,12 +22,19 @@ public class RequestIdFilter extends OncePerRequestFilter {
     public static final String MDC_KEY = "requestId";
     private static final Logger log = LoggerFactory.getLogger(RequestIdFilter.class);
 
+    private final String instanceId;
+
+    public RequestIdFilter(@org.springframework.beans.factory.annotation.Value("${app.realtime.instance-id:local}") String instanceId) {
+        this.instanceId = instanceId;
+    }
+
     @Override
     protected void doFilterInternal(HttpServletRequest req, HttpServletResponse res, FilterChain chain)
             throws ServletException, IOException {
         String id = UUID.randomUUID().toString().substring(0, 8);
         MDC.put(MDC_KEY, id);
         res.setHeader(HEADER, id);
+        res.setHeader("X-Instance", instanceId); // which backend answered: handy when two sit behind a load balancer
         long start = System.currentTimeMillis();
         try {
             chain.doFilter(req, res);

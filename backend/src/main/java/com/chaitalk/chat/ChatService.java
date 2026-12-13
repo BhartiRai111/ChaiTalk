@@ -18,9 +18,9 @@ import java.util.*;
 import java.util.function.Function;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
-import org.bson.types.ObjectId;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.data.domain.Sort;
+import org.springframework.data.mongodb.core.FindAndModifyOptions;
 import org.springframework.data.mongodb.core.MongoTemplate;
 import org.springframework.data.mongodb.core.query.Query;
 import org.springframework.data.mongodb.core.query.Update;
@@ -225,8 +225,12 @@ public class ChatService {
         m.content = text;
         m.replyToId = replyToId;
         m.attachments = fileService.claim(me, conversationId, attachmentIds);
+        // Atomic, per conversation: concurrent sends (even on different servers) get distinct, increasing numbers.
+        Conversation seqHolder = mongo.findAndModify(query(where("id").is(conversationId)), new Update().inc("seq", 1),
+                FindAndModifyOptions.options().returnNew(true), Conversation.class);
+        m.id = conversationId + ":" + String.format("%012d", seqHolder.seq);
         try {
-            m = messages.save(m);
+            mongo.insert(m); // insert, not save(): an existing id must fail rather than silently overwrite
         } catch (DuplicateKeyException race) {
             return mapper.toDto(messages.findByConversationIdAndSenderIdAndClientMessageId(conversationId, me, clientMessageId).orElseThrow());
         }
@@ -334,8 +338,10 @@ public class ChatService {
                 peer == null ? null : UserDto.of(peer), cm != null);
     }
 
+    private static final Pattern MESSAGE_ID = Pattern.compile("^[0-9a-f]{24}:\\d{12}$");
+
     private static String checkId(String id) {
-        if (!ObjectId.isValid(id)) throw new AppException(ErrorCode.BAD_REQUEST, "Invalid message id");
+        if (!MESSAGE_ID.matcher(id).matches()) throw new AppException(ErrorCode.BAD_REQUEST, "Invalid message id");
         return id;
     }
 
