@@ -1,5 +1,8 @@
 server:
   port: ${SERVER_PORT:8080}
+  # Behind Nginx every request comes from the proxy's IP; set FORWARD_HEADERS=native so rate limiting and
+  # session IPs see the real client (X-Forwarded-For is trusted only from private-network proxies).
+  forward-headers-strategy: ${FORWARD_HEADERS:none}
 spring:
   autoconfigure:
     exclude: org.springframework.boot.autoconfigure.security.servlet.UserDetailsServiceAutoConfiguration

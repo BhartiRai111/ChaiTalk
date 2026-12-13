@@ -1,0 +1,65 @@
+name: CI
+on:
+  push:
+    branches: [main, develop]
+  pull_request:
+
+jobs:
+  backend:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: 21, cache: maven }
+      - run: mvn -B test
+        working-directory: backend
+
+  frontend:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm, cache-dependency-path: frontend/package-lock.json }
+      - run: npm ci
+        working-directory: frontend
+      - run: npm run build   # type-checks and bundles
+        working-directory: frontend
+
+  e2e:
+    # Real MongoDB + Redis + Mailpit, two backend instances, then the REST/STOMP suites against them.
+    runs-on: ubuntu-latest
+    needs: [backend, frontend]
+    services:
+      mongo: { image: "mongo:7", ports: ["27017:27017"] }
+      redis: { image: "redis:7-alpine", ports: ["6379:6379"] }
+      mailpit: { image: axllent/mailpit, ports: ["1025:1025", "8025:8025"] }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: 21, cache: maven }
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm, cache-dependency-path: frontend/package-lock.json }
+      - run: mvn -B -q -DskipTests package
+        working-directory: backend
+      - name: Start two backend instances
+        working-directory: backend
+        run: |
+          for p in 1 2; do
+            SERVER_PORT=808$p REALTIME_MODE=redis REDIS_HEALTH=true INSTANCE_ID=app$p \
+              nohup java -jar target/chaitalk-backend-0.1.0.jar > ../app$p.log 2>&1 &
+          done
+          for i in $(seq 60); do
+            curl -sf localhost:8081/actuator/health && curl -sf localhost:8082/actuator/health && exit 0
+            sleep 2
+          done
+          cat ../app1.log ../app2.log; exit 1
+      - run: npm ci
+        working-directory: frontend
+      - run: API=http://localhost:8082 node scripts/e2e.mjs
+        working-directory: frontend
+      - name: Reset Redis (the rate-limit buckets are shared)
+        run: sudo apt-get install -y -qq redis-tools && redis-cli -h localhost flushall
+      - run: API1=http://localhost:8081 API2=http://localhost:8082 node scripts/e2e-scale.mjs
+        working-directory: frontend
+      - if: failure()
+        run: tail -n 80 app1.log app2.log

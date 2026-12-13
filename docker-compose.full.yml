@@ -1,0 +1,61 @@
+# The whole system: Nginx -> 2 backend instances -> MongoDB + Redis (+ Mailpit for OTP mail).
+#   docker compose -f docker-compose.full.yml up --build
+#   open http://localhost:8088      (OTP emails: http://localhost:8025)
+#
+# If Docker Hub rate-limits you, point the base images at a mirror:  REGISTRY=mirror.gcr.io/library/
+x-backend: &backend
+  build: { context: ./backend, args: { REGISTRY: "${REGISTRY:-}" } }
+  restart: unless-stopped
+  environment: &backend-env
+    MONGO_URI: mongodb://mongo:27017/chaitalk
+    REDIS_HOST: redis
+    REALTIME_MODE: redis          # fan-out between instances through Redis pub/sub
+    REDIS_HEALTH: "true"
+    FORWARD_HEADERS: native       # trust X-Forwarded-For from Nginx
+    MAIL_HOST: mailpit
+    CORS_ORIGINS: http://localhost:8088
+    JWT_SECRET: ${JWT_SECRET:-demo-only-secret-please-change-0123456789abcdef}
+  volumes: [files:/data/files]     # shared, so a file uploaded via backend1 can be downloaded via backend2
+  depends_on:
+    mongo: { condition: service_healthy }
+    redis: { condition: service_healthy }
+  healthcheck:
+    test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/8080 && printf 'GET /actuator/health HTTP/1.0\\r\\n\\r\\n' >&3 && grep -q '\"status\":\"UP\"' <&3"]
+    interval: 10s
+    timeout: 5s
+    retries: 12
+    start_period: 40s
+
+services:
+  mongo:
+    image: ${REGISTRY:-}mongo:7
+    volumes: [mongo-data:/data/db]
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping').ok"]
+      interval: 5s
+      retries: 20
+  redis:
+    image: ${REGISTRY:-}redis:7-alpine
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      retries: 20
+  mailpit:
+    image: ${MAILPIT_IMAGE:-axllent/mailpit}
+    ports: ["8025:8025"]
+  backend1:
+    <<: *backend
+    environment: { <<: *backend-env, INSTANCE_ID: app1 }
+  backend2:
+    <<: *backend
+    environment: { <<: *backend-env, INSTANCE_ID: app2 }
+  web:
+    build: { context: ./frontend, args: { REGISTRY: "${REGISTRY:-}" } }
+    restart: unless-stopped
+    ports: ["8088:80"]
+    depends_on:
+      backend1: { condition: service_healthy }
+      backend2: { condition: service_healthy }
+volumes:
+  mongo-data:
+  files:
